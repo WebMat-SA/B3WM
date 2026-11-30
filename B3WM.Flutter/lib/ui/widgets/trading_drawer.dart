@@ -935,10 +935,13 @@ class _TradingDrawerState extends State<TradingDrawer> {
                             final deal = history[index];
                             final isProfitable = deal.profit >= 0;
                             final isBuy = deal.type == 'buy';
-                            return ListTile(
-                              dense: true,
-                              contentPadding: const EdgeInsets.symmetric(
+                            return ExpansionTile(
+                              tilePadding: const EdgeInsets.symmetric(
                                   horizontal: 8, vertical: 0),
+                              childrenPadding: const EdgeInsets.only(
+                                  left: 8, right: 8, bottom: 4),
+                              shape: const Border(),
+                              collapsedShape: const Border(),
                               leading: Chip(
                                 label: Text(isBuy ? 'B' : 'S',
                                     style: const TextStyle(
@@ -959,15 +962,14 @@ class _TradingDrawerState extends State<TradingDrawer> {
                                 '${_formatDealTime(deal.time, state.historyTodayOnly)}  |  ${deal.price.toStringAsFixed(2)}',
                                 style: const TextStyle(fontSize: 11),
                               ),
-                              trailing: Text(
-                                '${isProfitable ? "+" : ""}${deal.profit.toStringAsFixed(2)}',
-                                style: TextStyle(
-                                  fontSize: 12,
-                                  fontWeight: FontWeight.bold,
+                              children: [
+                                _infoRow(
+                                  'Resultado',
+                                  '${isProfitable ? "+" : ""}${deal.profit.toStringAsFixed(2)}',
                                   color:
                                       isProfitable ? Colors.green : Colors.red,
                                 ),
-                              ),
+                              ],
                             );
                           },
                         ),
