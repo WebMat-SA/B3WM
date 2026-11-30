@@ -352,6 +352,37 @@ class SymbolInfo {
       );
 }
 
+/// Convenção das ordens de saída (gain/stop) criadas pelo gráfico.
+///
+/// O MT5 não tem OCO nativo entre pendentes, então a saída é identificada pelo
+/// comentário `EXIT#<position_ticket>:<gain|stop>` e pelo `magic` = ticket da
+/// posição (fallback quando o comentário é perdido).
+const String exitOrderCommentPrefix = 'EXIT#';
+
+String exitOrderComment(int positionTicket, String kind) =>
+    '$exitOrderCommentPrefix$positionTicket:$kind';
+
+int? exitOrderPositionTicket(OrderInfo order) {
+  final comment = order.comment;
+  if (!comment.startsWith(exitOrderCommentPrefix)) return null;
+  final body = comment.substring(exitOrderCommentPrefix.length);
+  final sep = body.indexOf(':');
+  if (sep <= 0) return null;
+  return int.tryParse(body.substring(0, sep));
+}
+
+String? exitOrderKind(OrderInfo order) {
+  final comment = order.comment;
+  if (!comment.startsWith(exitOrderCommentPrefix)) return null;
+  final body = comment.substring(exitOrderCommentPrefix.length);
+  final sep = body.indexOf(':');
+  if (sep <= 0 || sep == body.length - 1) return null;
+  return body.substring(sep + 1);
+}
+
+bool isExitOrderTag(OrderInfo order) =>
+    exitOrderPositionTicket(order) != null;
+
 extension PositionPoints on PositionInfo {
   /// Pontos da posição em relação ao último preço: positivo quando a posição
   /// está no lucro, negativo no prejuízo. Compra e venda têm sinais opostos.

@@ -20,6 +20,12 @@ from services.contract_utils import (
     resolve_broker_symbol,
     resolve_symbol,
 )
+from services.exit_orders import (
+    EXIT_KIND_GAIN,
+    EXIT_KIND_STOP,
+    exit_comment,
+    parse_exit_tag,
+)
 
 
 class MT5OrderExecutor:
@@ -404,7 +410,9 @@ class MT5OrderExecutor:
             "sl": sl if sl is not None else order.sl,
             "tp": tp if tp is not None else order.tp,
             "magic": order.magic,
-            "comment": "modify pending by python",
+            # Preserva o comentário original: as saídas do gráfico usam
+            # "EXIT#<ticket>:<gain|stop>" para serem reconhecidas.
+            "comment": order.comment or "modify pending by python",
             "type_time": type_time,
             "type_filling": self._pending_filling_mode(),
         }
@@ -426,6 +434,135 @@ class MT5OrderExecutor:
             message=str(result.comment or retcode_name),
         )
 
+    def _remove_order(self, order_ticket: int):
+        return mt5.order_send(
+            {
+                "action": mt5.TRADE_ACTION_REMOVE,
+                "order": order_ticket,
+            }
+        )
+
+    def cancel_orders_for_symbol(self, symbol: str) -> list[int]:
+        """Cancela todas as ordens pendentes do símbolo.
+
+        Retorna os tickets que falharam, para log/aviso. Usado ao fechar a
+        posição (todas as pendentes do símbolo) e pelo monitor de saídas.
+        """
+        orders = mt5.orders_get()
+        if orders is None:
+            return []
+
+        failures: list[int] = []
+        for order in orders:
+            if order.symbol != symbol:
+                continue
+            result = self._remove_order(order.ticket)
+            if result is None or not self._is_success(result.retcode):
+                failures.append(order.ticket)
+        return failures
+
+    def migrate_legacy_exits(self) -> None:
+        """Converte TP/SL de posição em pendentes de saída (gain/stop).
+
+        A regra nova é não usar TP/SL de posição: toda saída é uma pendente.
+        Se alguma posição ainda tiver TP/SL (legado/externo), cria a pendente
+        equivalente e só então zera o nível migrado. Se a criação falhar, o
+        TP/SL correspondente é mantido.
+        """
+        if not self.ensure_connected():
+            return
+
+        positions = mt5.positions_get()
+        if positions is None:
+            return
+
+        orders = mt5.orders_get() or []
+        limit_types = (
+            mt5.ORDER_TYPE_BUY_LIMIT,
+            mt5.ORDER_TYPE_SELL_LIMIT,
+        )
+        stop_types = (
+            mt5.ORDER_TYPE_BUY_STOP,
+            mt5.ORDER_TYPE_SELL_STOP,
+        )
+        existing: set[tuple[int, str]] = set()
+        for order in orders:
+            tag = parse_exit_tag(
+                getattr(order, "comment", "") or "",
+                int(getattr(order, "magic", 0) or 0),
+            )
+            if tag is None:
+                continue
+            ticket, kind = tag
+            if not kind:
+                # Comentário perdido: infere o tipo pelo tipo da pendente.
+                if getattr(order, "type", None) in limit_types:
+                    kind = EXIT_KIND_GAIN
+                elif getattr(order, "type", None) in stop_types:
+                    kind = EXIT_KIND_STOP
+            existing.add((ticket, kind))
+
+        for position in positions:
+            if not position.sl and not position.tp:
+                continue
+
+            is_long = position.type == mt5.ORDER_TYPE_BUY
+            exit_type = "sell" if is_long else "buy"
+            tp_migrated = True
+            sl_migrated = True
+
+            if position.tp and position.tp > 0:
+                if (position.ticket, EXIT_KIND_GAIN) not in existing:
+                    tp_migrated = self._migrate_exit_level(
+                        position, exit_type, EXIT_KIND_GAIN, position.tp
+                    )
+
+            if position.sl and position.sl > 0:
+                if (position.ticket, EXIT_KIND_STOP) not in existing:
+                    sl_migrated = self._migrate_exit_level(
+                        position, exit_type, EXIT_KIND_STOP, position.sl
+                    )
+
+            if not tp_migrated and not sl_migrated:
+                continue
+
+            keep_sl = 0.0 if sl_migrated else position.sl
+            keep_tp = 0.0 if tp_migrated else position.tp
+            if keep_sl == position.sl and keep_tp == position.tp:
+                continue
+
+            result = self.modify_position(
+                position.ticket, sl=keep_sl, tp=keep_tp
+            )
+            if result.success:
+                print(
+                    f"[MT5] TP/SL legado da posição {position.ticket} migrado "
+                    f"para pendentes (sl={position.sl} tp={position.tp})",
+                    file=sys.stderr,
+                )
+
+    def _migrate_exit_level(
+        self, position, exit_type: str, kind: str, price: float
+    ) -> bool:
+        result = self.limit_order(
+            LimitOrderRequest(
+                symbol=position.symbol,
+                volume=position.volume,
+                type=exit_type,
+                price=price,
+                kind="limit" if kind == EXIT_KIND_GAIN else "stop",
+                magic=int(position.ticket),
+                comment=exit_comment(position.ticket, kind),
+            )
+        )
+        if not result.success:
+            print(
+                f"[MT5] falha ao migrar {kind} {price} da posição "
+                f"{position.ticket}: {result.message}",
+                file=sys.stderr,
+            )
+        return result.success
+
     def close_position(self, position_ticket: int) -> OrderResult:
         if not self.ensure_connected():
             return OrderResult(message="MT5 not connected")
@@ -435,6 +572,16 @@ class MT5OrderExecutor:
             return OrderResult(message=f"Position {position_ticket} not found")
 
         position = position[0]
+        # Ao fechar, cancelar todas as pendentes do símbolo antes do deal para
+        # evitar que uma saída/entrada dispare durante a operação.
+        cancel_failures = self.cancel_orders_for_symbol(position.symbol)
+        if cancel_failures:
+            print(
+                f"[MT5] falha ao cancelar ordens {cancel_failures} de "
+                f"{position.symbol} antes de fechar {position_ticket}",
+                file=sys.stderr,
+            )
+
         mt5_type = mt5.ORDER_TYPE_SELL if position.type == mt5.ORDER_TYPE_BUY else mt5.ORDER_TYPE_BUY
 
         tick = mt5.symbol_info_tick(position.symbol)
@@ -463,6 +610,9 @@ class MT5OrderExecutor:
             return OrderResult(message="order_send returned None")
 
         retcode_name = self._retcode_name(result.retcode)
+        message = str(result.comment or retcode_name)
+        if cancel_failures:
+            message += f" (ordens não canceladas: {cancel_failures})"
         return OrderResult(
             success=self._is_success(result.retcode),
             retcode=int(result.retcode or 0),
@@ -470,19 +620,14 @@ class MT5OrderExecutor:
             order_ticket=int(result.order or 0),
             price=float(result.price or 0),
             volume=float(result.volume or 0),
-            message=str(result.comment or retcode_name),
+            message=message,
         )
 
     def cancel_order(self, order_ticket: int) -> OrderResult:
         if not self.ensure_connected():
             return OrderResult(message="MT5 not connected")
 
-        cancel_request = {
-            "action": mt5.TRADE_ACTION_REMOVE,
-            "order": order_ticket,
-        }
-
-        result = mt5.order_send(cancel_request)
+        result = self._remove_order(order_ticket)
         if result is None:
             return OrderResult(message="order_send returned None")
 

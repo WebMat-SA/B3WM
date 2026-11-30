@@ -19,6 +19,7 @@ from models.order import (
     PositionInfo,
     SymbolInfo,
 )
+from services.exit_monitor import ExitMonitor
 from services.order_executor import MT5OrderExecutor
 
 app = FastAPI(title="B3WM Python MT5 Bridge")
@@ -32,6 +33,7 @@ app.add_middleware(
 )
 
 executor = MT5OrderExecutor()
+exit_monitor = ExitMonitor(executor)
 
 
 @app.on_event("startup")
@@ -41,9 +43,18 @@ async def startup():
         print(f"Failed to initialize MetaTrader 5", file=sys.stderr)
         print(f"Error: ({error_code}) {error_desc}", file=sys.stderr)
 
+    # Converte TP/SL legado em pendentes de saída antes de começar a operar.
+    try:
+        executor.migrate_legacy_exits()
+    except Exception:
+        traceback.print_exc()
+
+    await exit_monitor.start()
+
 
 @app.on_event("shutdown")
 async def shutdown():
+    await exit_monitor.stop()
     executor.shutdown()
 
 

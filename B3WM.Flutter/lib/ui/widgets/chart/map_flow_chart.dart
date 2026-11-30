@@ -1394,19 +1394,21 @@ class _MapFlowChartState extends State<MapFlowChart>
     );
   }
 
-  Future<void> _dropExit(PositionInfo pos, String kind, double price) async {
+  /// Valida o lado do gain/stop em relação à entrada e ao preço atual.
+  /// `kind` é 'tp' (gain) ou 'sl' (stop), como no arrasto do gráfico.
+  bool _validateExitPrice(PositionInfo pos, String kind, double price) {
     final last = widget.data.lastPrice;
     final entry = pos.priceOpen;
     if (entry <= 0) {
       _showTradeSnack('Preço de entrada indisponível para ajustar a ordem.',
           error: true);
-      return;
+      return false;
     }
 
     final isBuy = pos.type == 'buy';
     final bool valid;
     if (kind == 'tp') {
-      // Alvo sempre no lado do lucro e à frente do preço atual.
+      // Gain sempre no lado do lucro e à frente do preço atual.
       valid = isBuy
           ? price > entry && (last <= 0 || price > last)
           : price < entry && (last <= 0 || price < last);
@@ -1424,33 +1426,100 @@ class _MapFlowChartState extends State<MapFlowChart>
             : 'Stop inválido: ajuste para o lado correto do preço.',
         error: true,
       );
-      return;
     }
-    if (kind == 'tp' && price == pos.tp) return;
-    if (kind == 'sl' && price == pos.sl) return;
-
-    await _modifyPositionExit(
-      pos,
-      sl: kind == 'sl' ? price : null,
-      tp: kind == 'tp' ? price : null,
-    );
+    return valid;
   }
 
-  Future<void> _modifyPositionExit(
-    PositionInfo pos, {
-    double? sl,
-    double? tp,
+  int? _exitTicketOf(OrderInfo order) {
+    final tagged = exitOrderPositionTicket(order);
+    if (tagged != null) return tagged;
+    if (order.magic > 0 &&
+        widget.data.positions.any((p) => p.ticket == order.magic)) {
+      return order.magic;
+    }
+    return null;
+  }
+
+  PositionInfo? _positionForExitTicket(int? ticket) {
+    if (ticket == null) return null;
+    for (final pos in widget.data.positions) {
+      if (pos.ticket == ticket) return pos;
+    }
+    return null;
+  }
+
+  String _exitKindOf(OrderInfo order) {
+    final kind = exitOrderKind(order);
+    if (kind == 'gain' || kind == 'stop') return kind!;
+    return order.type.contains('limit') ? 'gain' : 'stop';
+  }
+
+  String _desiredExitKind(PositionInfo pos, double price) {
+    if (price == pos.priceOpen) return 'tp';
+    final isBuy = pos.type == 'buy';
+    return (isBuy ? price > pos.priceOpen : price < pos.priceOpen)
+        ? 'tp'
+        : 'sl';
+  }
+
+  /// Saídas agora são ordens pendentes: gain = limit, stop = stop, lado
+  /// contrário, volume fixo da posição. Nunca altera TP/SL da posição.
+  Future<void> _placeOrModifyExitOrder(
+    PositionInfo pos,
+    String kind,
+    double price, {
+    OrderInfo? draggedOrder,
   }) async {
+    final exitKind = kind == 'tp' ? 'gain' : 'stop';
+    final orderKind = kind == 'tp' ? 'limit' : 'stop';
+    final exitType = pos.type == 'buy' ? 'sell' : 'buy';
+
+    OrderInfo? same;
+    for (final order in widget.data.orders) {
+      if (_exitTicketOf(order) != pos.ticket) continue;
+      if (_exitKindOf(order) == exitKind) {
+        same = order;
+      }
+    }
+
+    // Arrastando uma saída existente. Se ela já é do tipo desejado, só move.
+    if (draggedOrder != null) {
+      final draggedKind = _exitKindOf(draggedOrder);
+      final draggedTypeMatches = draggedOrder.type.contains(orderKind);
+      if (draggedKind == exitKind && draggedTypeMatches) {
+        if ((draggedOrder.priceOpen - price).abs() < 0.0000001) return;
+        await _modifyPendingOrder(draggedOrder, price);
+        // Remove eventual duplicata do mesmo tipo (não deve ocorrer).
+        if (same != null && same.ticket != draggedOrder.ticket) {
+          if (!mounted) return;
+          final api = context.read<TradingApiService>();
+          final state = context.read<StateService>();
+          await api.cancelOrder(same.ticket);
+          await state.refreshTradingData();
+        }
+        return;
+      }
+    } else if (same != null && same.type.contains(orderKind)) {
+      // Arrasto da linha de entrada: atualiza a saída já existente do tipo.
+      if ((same.priceOpen - price).abs() < 0.0000001) return;
+      await _modifyPendingOrder(same, price);
+      return;
+    }
+
     if (!_modifyingTickets.add(pos.ticket)) return;
     _startLoadingAnimation();
     if (mounted) setState(() {});
     final api = context.read<TradingApiService>();
     final state = context.read<StateService>();
     try {
-      final result = await api.modifyPosition(ModifyPositionRequest(
-        positionTicket: pos.ticket,
-        sl: sl,
-        tp: tp,
+      final result = await api.placeLimitOrder(LimitOrderRequest(
+        symbol: pos.symbol,
+        volume: pos.volume,
+        type: exitType,
+        price: price,
+        kind: orderKind,
+        magic: pos.ticket,
+        comment: exitOrderComment(pos.ticket, exitKind),
       ));
       if (!mounted) return;
       if (result == null || !result.success) {
@@ -1459,23 +1528,48 @@ class _MapFlowChartState extends State<MapFlowChart>
             : (result?.retcodeName.isNotEmpty == true
                 ? result!.retcodeName
                 : 'erro desconhecido');
-        _showTradeSnack(
-          'Falha ao ajustar ${sl != null ? 'stop' : 'alvo'} '
-          'da posição ${pos.ticket}: $reason',
-          error: true,
-        );
+        _showTradeSnack('Saída rejeitada: $reason', error: true);
         return;
+      }
+
+      // Ao converter uma saída existente para o outro lado, remove as demais
+      // saídas antigas da posição para não deixar duplicadas/órfãs.
+      final toCancel = <int>{};
+      if (draggedOrder != null) {
+        for (final order in widget.data.orders) {
+          if (_exitTicketOf(order) == pos.ticket) {
+            toCancel.add(order.ticket);
+          }
+        }
+      } else if (same != null) {
+        toCancel.add(same.ticket);
+      }
+
+      for (final ticket in toCancel) {
+        final cancel = await api.cancelOrder(ticket);
+        if (!mounted) return;
+        if (cancel == null || !cancel.success) {
+          _showTradeSnack(
+            'Nova saída criada, mas falhou cancelar a antiga $ticket.',
+            error: true,
+          );
+        }
       }
       await state.refreshTradingData();
     } catch (e) {
       if (mounted) {
-        _showTradeSnack('Erro ao ajustar a posição: $e', error: true);
+        _showTradeSnack('Erro ao enviar a saída: $e', error: true);
       }
     } finally {
       _modifyingTickets.remove(pos.ticket);
       _stopLoadingAnimationIfNeeded();
       if (mounted) setState(() {});
     }
+  }
+
+  Future<void> _dropExit(PositionInfo pos, String kind, double price) async {
+    if (!_validateExitPrice(pos, kind, price)) return;
+    await _placeOrModifyExitOrder(pos, kind, price);
   }
 
   Future<void> _cancelExit(PositionInfo pos, String kind) async {
@@ -1575,6 +1669,20 @@ class _MapFlowChartState extends State<MapFlowChart>
     final scaleY = m[5].isFinite && m[5] > 0 ? m[5] : 1.0;
     final y =
         _toChildY(price, candleAreaHeight) * scaleY + m.getTranslation().y;
+
+    final exitPos = _positionForExitTicket(_exitTicketOf(order));
+    if (exitPos != null) {
+      final kind = _desiredExitKind(exitPos, price);
+      return _LimitOrderPreview(
+        price: price,
+        y: y,
+        isBuy: exitPos.type == 'sell',
+        isStop: kind == 'sl',
+        volume: order.volume,
+        distance: (price - exitPos.priceOpen).abs(),
+      );
+    }
+
     final last = widget.data.lastPrice;
     return _LimitOrderPreview(
       price: price,
@@ -1594,6 +1702,23 @@ class _MapFlowChartState extends State<MapFlowChart>
       return;
     }
     if ((price - order.priceOpen).abs() < 0.0000001) return;
+
+    final exitTicket = _exitTicketOf(order);
+    if (exitTicket != null) {
+      final pos = _positionForExitTicket(exitTicket);
+      if (pos == null) {
+        _showTradeSnack(
+          'Posição da saída não encontrada; a ordem será removida pelo '
+          'monitor.',
+          error: true,
+        );
+        return;
+      }
+      final kind = _desiredExitKind(pos, price);
+      if (!_validateExitPrice(pos, kind, price)) return;
+      await _placeOrModifyExitOrder(pos, kind, price, draggedOrder: order);
+      return;
+    }
 
     final isBuy = order.type.startsWith('buy');
     final isStop = order.type.contains('stop');

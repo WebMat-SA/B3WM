@@ -711,28 +711,50 @@ class ChartFixedPainter extends CustomPainter {
 
       final isBuy = order.type.startsWith('buy');
       final color = isBuy ? tradeBuyColor : tradeSellColor;
+      final exitPos = _positionForExitOrder(order);
+      final isExit = exitPos != null;
 
       final paint = Paint()
-        ..color = color.withValues(alpha: 0.58)
-        ..strokeWidth = 1.2;
+        ..color = color.withValues(alpha: isExit ? 0.7 : 0.58)
+        ..strokeWidth = isExit ? 1.3 : 1.2;
       _drawDashedLine(
           canvas, Offset(marginLeft, y), Offset(chartRight, y), paint);
 
       final last = data.lastPrice;
+      final points = isExit
+          ? (order.priceOpen - exitPos.priceOpen).abs()
+          : (last > 0 ? order.distancePointsAt(last) : 0.0);
+      final metric = (isExit || last > 0)
+          ? formatTradePoints(points, data.symbol)
+          : '';
       _drawTradeChip(
         canvas,
         y: y,
         color: color,
         volume: order.volume,
-        metric: last > 0
-            ? formatTradePoints(order.distancePointsAt(last), data.symbol)
-            : '',
-        metricColor: const Color(0xFFD0D0D0),
+        metric: metric,
+        metricColor: isExit ? color : const Color(0xFFD0D0D0),
         isLoading: cancellingTickets.contains(order.ticket),
-        isOrder: true,
+        isOrder: !isExit,
         closeHovered: hoveredCloseOrderTicket == order.ticket,
       );
     }
+  }
+
+  PositionInfo? _positionForExitOrder(OrderInfo order) {
+    final ticket = exitOrderPositionTicket(order);
+    if (ticket != null) {
+      for (final pos in data.positions) {
+        if (pos.ticket == ticket) return pos;
+      }
+      return null;
+    }
+    if (order.magic > 0) {
+      for (final pos in data.positions) {
+        if (pos.ticket == order.magic) return pos;
+      }
+    }
+    return null;
   }
 
   void _drawTradeChip(
