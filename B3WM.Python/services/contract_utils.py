@@ -16,8 +16,10 @@ SYMBOL_ROOTS: Dict[str, str] = {
     "DOLFUT": "DOL",
 }
 
-# Regra de vencimento por root: WIN/IND bimestral (meses pares),
-# WDO/DOL mensal (primeiro dia útil).
+# Regra de vencimento por root: WIN/IND bimestral (meses pares, quarta
+# próxima do dia 15) e WDO/DOL mensal (primeiro dia útil). A rolagem ocorre
+# no último pregão do contrato: para WIN/IND é o próprio dia do vencimento;
+# para WDO/DOL é a sessão anterior ao vencimento.
 SYMBOL_FREQUENCIES: Dict[str, str] = {
     "WIN": "bimonthly",
     "IND": "bimonthly",
@@ -47,6 +49,26 @@ def _wednesday_near_15(year: int, month: int) -> date:
     return d + timedelta(days=diff)
 
 
+def _previous_weekday(d: date) -> date:
+    d -= timedelta(days=1)
+    while d.weekday() >= 5:
+        d -= timedelta(days=1)
+    return d
+
+
+def _last_trading_day(year: int, month: int) -> date:
+    """Último pregão do contrato que vence no mês (véspera do 1º dia útil)."""
+    return _previous_weekday(_first_business_day(year, month))
+
+
+def _add_months(year: int, month: int, count: int):
+    month += count
+    while month > 12:
+        month -= 12
+        year += 1
+    return year, month
+
+
 def get_active_contract(ticker: str, ref_date=None) -> str:
     ticker = ticker.upper().strip()
     frequency = SYMBOL_FREQUENCIES.get(ticker)
@@ -62,25 +84,19 @@ def get_active_contract(ticker: str, ref_date=None) -> str:
     month = ref_date.month
 
     if frequency == "monthly":
-        exp = _first_business_day(year, month)
-        if ref_date > exp:
-            month += 1
-            if month > 12:
-                month = 1
-                year += 1
+        # O contrato do mês vence no 1º dia útil; depois disso vale o do mês
+        # seguinte. A virada para o próximo vencimento acontece no último
+        # pregão (véspera do vencimento), quando o volume migra.
+        if ref_date > _first_business_day(year, month):
+            year, month = _add_months(year, month, 1)
+        if ref_date >= _last_trading_day(year, month):
+            year, month = _add_months(year, month, 1)
     else:
         if month % 2 != 0:
-            month += 1
-            if month > 12:
-                month = 2
-                year += 1
-        else:
-            exp = _wednesday_near_15(year, month)
-            if ref_date > exp:
-                month += 2
-                if month > 12:
-                    month = 2
-                    year += 1
+            year, month = _add_months(year, month, 1)
+        elif ref_date >= _wednesday_near_15(year, month):
+            # WIN/IND rolam no próprio dia do vencimento (último pregão).
+            year, month = _add_months(year, month, 2)
 
     return f"{ticker}{MONTH_CODES[month]}{year % 100:02d}"
 

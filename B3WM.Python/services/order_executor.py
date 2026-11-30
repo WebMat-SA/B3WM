@@ -18,6 +18,7 @@ from models.order import (
 from services.contract_utils import (
     get_symbol_prefix,
     resolve_broker_symbol,
+    resolve_symbol,
 )
 
 
@@ -72,13 +73,56 @@ class MT5OrderExecutor:
 
     def _resolve_sym(self, symbol: str) -> str:
         # Mapeia o nome canônico (INDFUT) no contrato ativo e aplica o
-        # prefixo/sufixo opcional do broker (issue #47).
-        return resolve_broker_symbol(
+        # prefixo/sufixo opcional do broker (issue #47). O MT5 não conhece
+        # os nomes contínuos, então nunca enviamos o canônico para a corretora.
+        resolved = resolve_broker_symbol(
             symbol,
             prefix=os.getenv("MT5_SYMBOL_PREFIX", ""),
             suffix=os.getenv("MT5_SYMBOL_SUFFIX", ""),
             exists=lambda s: mt5.symbol_info(s) is not None,
         )
+        if self._ensure_symbol(resolved):
+            return resolved
+
+        # O contrato pode existir com outro prefixo/sufixo do broker. Procura
+        # pelo nome do contrato (ex.: WDOF27) na lista de símbolos do MT5.
+        contract = resolve_symbol(symbol)
+        for candidate in self._find_symbols(contract):
+            if self._ensure_symbol(candidate):
+                print(
+                    f"[MT5] {symbol} -> {candidate} (descoberto por busca)",
+                    file=sys.stderr,
+                )
+                return candidate
+
+        return resolved
+
+    @staticmethod
+    def _ensure_symbol(symbol: str) -> bool:
+        if not symbol:
+            return False
+        try:
+            select = getattr(mt5, "symbol_select", None)
+            if select is not None:
+                select(symbol, True)
+            return mt5.symbol_info(symbol) is not None
+        except Exception:
+            return False
+
+    @staticmethod
+    def _find_symbols(contract: str) -> list[str]:
+        if not contract:
+            return []
+        try:
+            symbols = mt5.symbols_get() or []
+        except Exception:
+            return []
+        contract = contract.upper()
+        return [
+            s.name
+            for s in symbols
+            if contract in (s.name or "").upper()
+        ]
 
     def market_order(self, request: MarketOrderRequest) -> OrderResult:
         if not self.ensure_connected():
@@ -89,7 +133,12 @@ class MT5OrderExecutor:
 
         tick = mt5.symbol_info_tick(symbol)
         if tick is None:
-            return OrderResult(message=f"Symbol {request.symbol} not found")
+            return OrderResult(
+                message=(
+                    f"Símbolo {symbol} não encontrado no MT5 "
+                    f"(solicitado: {request.symbol})."
+                )
+            )
         info = mt5.symbol_info(symbol)
 
         price = tick.ask if mt5_type == mt5.ORDER_TYPE_BUY else tick.bid
@@ -153,7 +202,12 @@ class MT5OrderExecutor:
         tick = mt5.symbol_info_tick(symbol)
         info = mt5.symbol_info(symbol)
         if tick is None or info is None:
-            return OrderResult(message=f"Symbol {request.symbol} not found")
+            return OrderResult(
+                message=(
+                    f"Símbolo {symbol} não encontrado no MT5 "
+                    f"(solicitado: {request.symbol})."
+                )
+            )
 
         volume_min = getattr(info, "volume_min", 0.0) or 0.0
         if request.volume <= 0 or request.volume < volume_min:

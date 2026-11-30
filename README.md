@@ -193,12 +193,12 @@ graph TB
 Os nomes canônicos são os do Profit; o backend registra os serviços de cada
 símbolo a partir de `SymbolRegistry` (`B3WM.Shared/Models/SymbolRegistry.cs`).
 
-| Nome (Profit) | Root MT5 | Contrato | Tick | Vencimento |
+| Nome (Profit) | Root MT5 | Contrato | Tick | Vencimento / rolagem |
 |---|---|---|---|---|
-| `WINFUT` | `WIN` | mini índice | 5 pts | bimestral (meses pares) |
-| `INDFUT` | `IND` | índice cheio | 5 pts | bimestral (meses pares) |
-| `WDOFUT` | `WDO` | mini dólar | 0,5 pt | mensal (1º dia útil) |
-| `DOLFUT` | `DOL` | dólar cheio | 0,5 pt | mensal (1º dia útil) |
+| `WINFUT` | `WIN` | mini índice | 5 pts | bimestral (meses pares); rola no próprio dia do vencimento |
+| `INDFUT` | `IND` | índice cheio | 5 pts | bimestral (meses pares); rola no próprio dia do vencimento |
+| `WDOFUT` | `WDO` | mini dólar | 0,5 pt | mensal (vence no 1º dia útil); rola no último pregão (véspera) |
+| `DOLFUT` | `DOL` | dólar cheio | 0,5 pt | mensal (vence no 1º dia útil); rola no último pregão (véspera) |
 
 - Preço/pontos do cheio são iguais aos do mini (mesmo ativo-objeto); muda o
   multiplicador financeiro (5x) e o lote padrão (5 contratos).
@@ -216,6 +216,11 @@ símbolo a partir de `SymbolRegistry` (`B3WM.Shared/Models/SymbolRegistry.cs`).
 - No ExtractorRTD o mapeamento `T&Tn` → papel é editável e agora aceita os
   quatro símbolos (default `T&T0..3` = WIN/WDO/IND/DOL, mantendo T0/T1 legados). Se o Profit não
   expuser quatro feeds simultâneos, use uma segunda instância do extrator.
+- O contrato real dos dados é o configurado no **T&T do Profit**, não no
+  extractor (ele só rotula o tick com o nome canônico). Na virada do contrato
+  (ex.: WDOZ26 → WDOF27 no último pregão) atualize o T&T para o vencimento
+  vigente; senão o gráfico continua recebendo o contrato antigo mesmo com o
+  trading já corrigido no bridge MT5.
 
 ### Fluxo de Dados em Execução
 

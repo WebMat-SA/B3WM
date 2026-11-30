@@ -38,12 +38,16 @@ Saúde: `GET http://localhost:8000/health` → `{"status": "ok", "mt5_connected"
 
 O frontend/backend usam os contínuos `WINFUT`/`INDFUT`/`WDOFUT`/`DOLFUT`; o bridge resolve para o contrato vigente a partir do registro `SYMBOL_ROOTS`:
 
-| Canônico | Root MT5 | Vencimento |
-|---|---|---|
-| `WINFUT` | `WIN` | série par, quarta-feira próxima ao dia 15 |
-| `INDFUT` | `IND` | série par, quarta-feira próxima ao dia 15 |
-| `WDOFUT` | `WDO` | 1º dia útil do mês |
-| `DOLFUT` | `DOL` | 1º dia útil do mês |
+| Canônico | Root MT5 | Vencimento | Rolagem |
+|---|---|---|---|
+| `WINFUT` | `WIN` | série par, quarta-feira próxima ao dia 15 | no próprio dia do vencimento |
+| `INDFUT` | `IND` | série par, quarta-feira próxima ao dia 15 | no próprio dia do vencimento |
+| `WDOFUT` | `WDO` | 1º dia útil do mês | na véspera (último pregão) |
+| `DOLFUT` | `DOL` | 1º dia útil do mês | na véspera (último pregão) |
+
+No WDO/DOL o vencimento e o último pregão são dias diferentes: o contrato
+vence no 1º dia útil, mas o volume migra para o vencimento seguinte no último
+pregão (a sessão anterior). A rolagem do bridge segue esse último pregão.
 
 O nome negociável pode ter prefixo/sufixo do broker (ex.: `IND$`, `IND@N`).
 Defina `MT5_SYMBOL_PREFIX` / `MT5_SYMBOL_SUFFIX` no ambiente do bridge ou
@@ -80,4 +84,4 @@ requirements.txt        # fastapi, uvicorn, MetaTrader5, pydantic
 - **`mt5_connected: false`:** abra o MT5 e confirme login/conexão com a corretora; reinicie o uvicorn depois.
 - **`pip install MetaTrader5` falhando:** você está no Linux/macOS — este bridge só instala no Windows.
 - **Backend diz que o trading está fora:** confira `PythonService:BaseUrl` no `B3WM/appsettings.json` e se `http://localhost:8000/health` responde.
-- **Símbolo não encontrado (`404`):** confira a rolagem do contrato vigente (`resolve_symbol`) e se o símbolo existe na sua corretora MT5.
+- **Símbolo não encontrado (`404`) ou "símbolo ... não encontrado no MT5" ao enviar ordem:** confira a rolagem do contrato vigente (`resolve_symbol`) e se o contrato (ex.: `WDOF27`) existe na sua corretora MT5. O bridge seleciona o símbolo no Market Watch automaticamente e, se o nome exato falhar, procura por qualquer símbolo que contenha o contrato (cobre prefixo/sufixo do broker). Rode `scripts/discover_symbols.py` para ver os nomes reais.

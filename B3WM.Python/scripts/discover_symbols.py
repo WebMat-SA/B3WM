@@ -50,6 +50,7 @@ def resolve_canonical(prefix: str, suffix: str) -> None:
             suffix=suffix,
             exists=lambda s: mt5.symbol_info(s) is not None,
         )
+        mt5.symbol_select(resolved, True)
         info = mt5.symbol_info(resolved)
         if info is None:
             print(f"{canonical} -> {contract} | resolvido={resolved} | NÃO EXISTE no MT5")
@@ -71,7 +72,9 @@ def main() -> None:
     suffix = os.getenv("MT5_SYMBOL_SUFFIX", "")
 
     try:
+        dump("*WIN*")
         dump("*IND*")
+        dump("*WDO*")
         dump("*DOL*")
         resolve_canonical(prefix, suffix)
     finally:
