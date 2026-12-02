@@ -2136,6 +2136,9 @@ class StateService extends ChangeNotifier {
 
   // --- Per-symbol persistence ---
   SymbolConfig? _legacy;
+  final Map<String, Map<String, dynamic>> _lastSavedConfigs = {};
+  final Map<String, Future<void>> _configSaveChains = {};
+  final Set<String> _configSavesInFlight = {};
 
   /// Snapshot único (por sessão) das configs globais antigas, para serem
   /// aplicadas como seed a todo símbolo sem config própria.
@@ -2146,9 +2149,11 @@ class StateService extends ChangeNotifier {
     if (json != null) {
       try {
         final config = SymbolConfig.fromJson(jsonDecode(json), symbol: symbol);
-        if (_migrateFullContractConfig(symbol, config)) {
+        final migrated = _migrateFullContractConfig(symbol, config);
+        _lastSavedConfigs[symbol] = Map<String, dynamic>.from(config.toJson());
+        if (migrated) {
           // Persiste após o putIfAbsent que está criando a entrada no mapa.
-          Future.microtask(() => _saveConfigForSymbol(symbol));
+          Future.microtask(() => _saveConfigForSymbol(symbol, force: true));
         }
         logD('[config] load $symbol -> noise=${config.extremeNoiseSensitivity} '
             'prominence=${config.extremeMinimumProminence} '
@@ -2164,11 +2169,14 @@ class StateService extends ChangeNotifier {
     if (legacy != null) {
       final config = SymbolConfig.seedFromLegacy(symbol, legacy);
       _configs[symbol] = config;
-      _saveConfigForSymbol(symbol);
+      _lastSavedConfigs[symbol] = Map<String, dynamic>.from(config.toJson());
+      _saveConfigForSymbol(symbol, force: true);
       return config;
     }
 
-    return SymbolConfig.withDefaults(symbol);
+    final config = SymbolConfig.withDefaults(symbol);
+    _lastSavedConfigs[symbol] = Map<String, dynamic>.from(config.toJson());
+    return config;
   }
 
   /// Os contratos cheios (INDFUT/DOLFUT) foram criados depois do config
@@ -2308,16 +2316,60 @@ class StateService extends ChangeNotifier {
     );
   }
 
-  Future<void> _saveConfigForSymbol(String symbol) async {
+  Future<void> _saveConfigForSymbol(String symbol, {bool force = false}) {
+    if (symbol.isEmpty || !_configs.containsKey(symbol)) {
+      return Future<void>.value();
+    }
+    final config = _configs[symbol]!;
+    final current = Map<String, dynamic>.from(config.toJson());
+    final base = _lastSavedConfigs[symbol];
+    if (!force &&
+        base != null &&
+        jsonEncode(base) == jsonEncode(current) &&
+        !_configSavesInFlight.contains(symbol)) {
+      return Future<void>.value();
+    }
+    _preferencesService.markPendingObject('Config_$symbol', current);
+    _configSavesInFlight.add(symbol);
+    final previous = _configSaveChains[symbol] ?? Future<void>.value();
+    final next = previous
+        .catchError((Object _) {})
+        .then((_) => _saveConfigNow(symbol, force: force));
+    _configSaveChains[symbol] = next;
+    return next.whenComplete(() {
+      if (identical(_configSaveChains[symbol], next)) {
+        _configSaveChains.remove(symbol);
+        _configSavesInFlight.remove(symbol);
+      }
+    });
+  }
+
+  Future<void> _saveConfigNow(String symbol, {required bool force}) async {
     if (symbol.isEmpty || !_configs.containsKey(symbol)) return;
     final config = _configs[symbol]!;
+    final current = Map<String, dynamic>.from(config.toJson());
+    final base = _lastSavedConfigs[symbol];
+    if (!force && base != null && jsonEncode(base) == jsonEncode(current)) {
+      _preferencesService.clearPendingObject('Config_$symbol');
+      return;
+    }
     logD('[config] save $symbol -> noise=${config.extremeNoiseSensitivity} '
         'prominence=${config.extremeMinimumProminence} '
         'visible=${config.extremeVisible} opacity=${config.extremeOpacity}');
     try {
-      final ok = await _preferencesService.setString(
-          'Config_$symbol', jsonEncode(config.toJson()));
-      if (!ok) logD('[config] save $symbol falhou (prefs indisponível)');
+      final bool ok;
+      if (force || base == null) {
+        ok = await _preferencesService.setString(
+            'Config_$symbol', jsonEncode(current));
+      } else {
+        ok = await _preferencesService.mergeObject(
+            'Config_$symbol', base, current);
+      }
+      if (ok) {
+        _lastSavedConfigs[symbol] = current;
+      } else {
+        logD('[config] save $symbol falhou (prefs indisponível)');
+      }
     } catch (e) {
       logD('[config] save $symbol erro: $e');
     }
@@ -2330,6 +2382,7 @@ class StateService extends ChangeNotifier {
     for (final symbol in List<String>.from(_configs.keys)) {
       await _saveConfigForSymbol(symbol);
     }
+    await _preferencesService.flush();
   }
 
   // --- Backup: export/import de todas as configs (issue backup) ---
@@ -2381,6 +2434,7 @@ class StateService extends ChangeNotifier {
         .toList();
     for (final s in stale) {
       _configs.remove(s);
+      _lastSavedConfigs.remove(s);
       await _preferencesService.remove('Config_$s');
     }
     _configs
@@ -2389,8 +2443,9 @@ class StateService extends ChangeNotifier {
         for (final e in backup.symbols.entries)
           e.key: SymbolConfig.fromJson(e.value.toJson(), symbol: e.key),
       });
+    _lastSavedConfigs.clear();
     for (final s in _configs.keys) {
-      await _saveConfigForSymbol(s);
+      await _saveConfigForSymbol(s, force: true);
     }
     final target = backup.activeSymbol.isNotEmpty &&
             _configs.containsKey(backup.activeSymbol)
@@ -2411,16 +2466,14 @@ class StateService extends ChangeNotifier {
 
   void _init() {
     _tradingVolume = max(1, _preferencesService.getInt('TradingVolume') ?? 1);
-    _historyTodayOnly =
-        _preferencesService.getBool('HistoryTodayOnly') ?? true;
+    _historyTodayOnly = _preferencesService.getBool('HistoryTodayOnly') ?? true;
     _drawerTabIndex =
         (_preferencesService.getInt('DrawerTabIndex') ?? 0).clamp(0, 7).toInt();
     _dailyDrawerTabIndex =
         (_preferencesService.getInt('DailyDrawerTabIndex') ?? 0)
             .clamp(0, 3)
             .toInt();
-    _selectedStrategy =
-        _preferencesService.getString('SelectedStrategy') ?? '';
+    _selectedStrategy = _preferencesService.getString('SelectedStrategy') ?? '';
     _signalRService.onCloseBar = _handleCloseBar;
     _signalRService.onNewBubble = _handleNewBubble;
     _signalRService.onVolumeUpdate = _handleVolumeUpdate;
@@ -3214,8 +3267,8 @@ class StateService extends ChangeNotifier {
   /// a estrutura parece ter "resetado" a cada sessão.
   Future<void> _reconcileStructureMode() async {
     if (_symbol.isEmpty) return;
-    final saved = Defaults.normalizeStructureRangeMode(
-        _currentConfig.structureRangeMode);
+    final saved =
+        Defaults.normalizeStructureRangeMode(_currentConfig.structureRangeMode);
     try {
       final backend = await _apiService.getStructureMode(_symbol);
       if (backend == null) return;

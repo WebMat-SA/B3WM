@@ -3,6 +3,7 @@ import 'package:provider/provider.dart';
 import 'app_config.dart';
 import 'services/api_service.dart';
 import 'services/signalr_service.dart';
+import 'services/file_preferences_backend.dart';
 import 'services/preferences_service.dart';
 import 'services/state_service.dart';
 import 'services/trading_service.dart';
@@ -23,7 +24,8 @@ void main() async {
     hubUrl: AppConfig.hubUrl,
     apiService: apiService,
   );
-  final preferencesService = PreferencesService();
+  final preferencesService =
+      PreferencesService(backend: FilePreferencesBackend());
   await preferencesService.init();
   final audioService = AudioService();
 

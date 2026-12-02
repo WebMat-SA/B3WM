@@ -1,72 +1,165 @@
 import 'dart:convert';
-import 'dart:io';
 
-import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../app_log.dart';
+import 'preferences_backend.dart';
+
+class SharedPreferencesBackend implements PreferencesBackend {
+  SharedPreferences? _prefs;
+
+  @override
+  Future<void> init() async {
+    _prefs = await SharedPreferences.getInstance();
+  }
+
+  @override
+  Map<String, Object?> readAll() {
+    final prefs = _prefs;
+    if (prefs == null) return <String, Object?>{};
+    return {
+      for (final key in prefs.getKeys()) key: prefs.get(key),
+    };
+  }
+
+  @override
+  Future<bool> setKey(String key, Object? value) {
+    final prefs = _prefs;
+    if (prefs == null) return Future<bool>.value(false);
+    switch (value) {
+      case String v:
+        return prefs.setString(key, v);
+      case int v:
+        return prefs.setInt(key, v);
+      case double v:
+        return prefs.setDouble(key, v);
+      case bool v:
+        return prefs.setBool(key, v);
+      case List<String> v:
+        return prefs.setStringList(key, v);
+      default:
+        return Future<bool>.value(false);
+    }
+  }
+
+  @override
+  Future<bool> removeKey(String key) {
+    final prefs = _prefs;
+    return prefs?.remove(key) ?? Future<bool>.value(false);
+  }
+
+  @override
+  Future<bool> mergeJsonKey(
+    String key,
+    Map<String, dynamic> base,
+    Map<String, dynamic> current,
+  ) =>
+      setKey(key, jsonEncode(current));
+
+  @override
+  Future<void> flush() => Future<void>.value();
+}
 
 class PreferencesService {
   static const _prefix = 'b3wm_';
-  SharedPreferences? _prefs;
+
+  final PreferencesBackend _backend;
+
+  PreferencesService({PreferencesBackend? backend})
+      : _backend = backend ?? SharedPreferencesBackend();
 
   Future<void> init() async {
     try {
-      _prefs = await SharedPreferences.getInstance();
+      await _backend.init();
     } catch (e) {
-      logD('[prefs] erro ao ler preferências: $e');
-      await _quarantineCorruptedStore();
-      try {
-        _prefs = await SharedPreferences.getInstance();
-      } catch (e2) {
-        logD('[prefs] persistência indisponível nesta sessão: $e2');
-        _prefs = null;
+      logD('[prefs] erro ao inicializar persistência: $e');
+    }
+  }
+
+  final Map<String, Object?> _pending = {};
+
+  Map<String, Object?> _all() {
+    final all = Map<String, Object?>.from(_backend.readAll());
+    all.addAll(_pending);
+    return all;
+  }
+
+  Object? _value(String key) => _all()['$_prefix$key'];
+
+  Future<bool> _write(
+    String key,
+    Object? value,
+    Future<bool> Function(String fullKey) write,
+  ) {
+    final fullKey = '$_prefix$key';
+    _pending[fullKey] = value;
+    return write(fullKey).then((ok) {
+      if (ok && _sameValue(_pending[fullKey], value)) {
+        _pending.remove(fullKey);
       }
-    }
+      return ok;
+    });
   }
 
-  /// Move o arquivo corrompido para fora do caminho para que o
-  /// SharedPreferences possa recriá-lo com os valores padrão.
-  Future<void> _quarantineCorruptedStore() async {
-    if (!Platform.isWindows) return;
+  bool _sameValue(Object? a, Object? b) {
     try {
-      final dir = await getApplicationSupportDirectory();
-      final file = File(
-          '${dir.path}${Platform.pathSeparator}shared_preferences.json');
-      if (!await file.exists()) return;
-      final stamp = DateTime.now()
-          .toIso8601String()
-          .replaceAll(':', '-')
-          .replaceAll('.', '-');
-      final backup = '${file.path}.corrupt-$stamp';
-      await file.rename(backup);
-      logD('[prefs] arquivo corrompido movido para $backup');
-    } catch (e) {
-      logD('[prefs] falha ao mover arquivo corrompido: $e');
+      return jsonEncode(a) == jsonEncode(b);
+    } catch (_) {
+      return identical(a, b);
     }
   }
 
-  String? getString(String key) => _prefs?.getString('$_prefix$key');
+  void markPendingObject(String key, Map<String, dynamic> current) {
+    _pending['$_prefix$key'] = jsonEncode(current);
+  }
+
+  void clearPendingObject(String key) {
+    _pending.remove('$_prefix$key');
+  }
+
+  String? getString(String key) {
+    final value = _value(key);
+    return value is String ? value : null;
+  }
+
   Future<bool> setString(String key, String value) =>
-      _prefs?.setString('$_prefix$key', value) ?? Future.value(false);
+      _write(key, value, (fullKey) => _backend.setKey(fullKey, value));
 
-  int? getInt(String key) => _prefs?.getInt('$_prefix$key');
+  int? getInt(String key) {
+    final value = _value(key);
+    if (value is int) return value;
+    if (value is num) return value.toInt();
+    return null;
+  }
+
   Future<bool> setInt(String key, int value) =>
-      _prefs?.setInt('$_prefix$key', value) ?? Future.value(false);
+      _write(key, value, (fullKey) => _backend.setKey(fullKey, value));
 
-  double? getDouble(String key) => _prefs?.getDouble('$_prefix$key');
+  double? getDouble(String key) {
+    final value = _value(key);
+    if (value is num) return value.toDouble();
+    return null;
+  }
+
   Future<bool> setDouble(String key, double value) =>
-      _prefs?.setDouble('$_prefix$key', value) ?? Future.value(false);
+      _write(key, value, (fullKey) => _backend.setKey(fullKey, value));
 
-  bool? getBool(String key) => _prefs?.getBool('$_prefix$key');
+  bool? getBool(String key) {
+    final value = _value(key);
+    return value is bool ? value : null;
+  }
+
   Future<bool> setBool(String key, bool value) =>
-      _prefs?.setBool('$_prefix$key', value) ?? Future.value(false);
+      _write(key, value, (fullKey) => _backend.setKey(fullKey, value));
 
-  List<String>? getStringList(String key) =>
-      _prefs?.getStringList('$_prefix$key');
+  List<String>? getStringList(String key) {
+    final value = _value(key);
+    if (value is List) return value.map((e) => e.toString()).toList();
+    return null;
+  }
 
   Future<bool> setStringList(String key, List<String> value) =>
-      _prefs?.setStringList('$_prefix$key', value) ?? Future.value(false);
+      _write(key, value, (fullKey) => _backend.setKey(fullKey, value));
 
   T? getObject<T>(String key, T Function(Map<String, dynamic>) fromJson) {
     final str = getString(key);
@@ -81,14 +174,31 @@ class PreferencesService {
   Future<bool> setObject(String key, Map<String, dynamic> toJson) =>
       setString(key, jsonEncode(toJson));
 
-  Future<bool> remove(String key) =>
-      _prefs?.remove('$_prefix$key') ?? Future.value(false);
+  Future<bool> mergeObject(
+    String key,
+    Map<String, dynamic> base,
+    Map<String, dynamic> current,
+  ) {
+    final fullKey = '$_prefix$key';
+    final value = jsonEncode(current);
+    _pending[fullKey] = value;
+    return _backend.mergeJsonKey(fullKey, base, current).then((ok) {
+      if (ok && _sameValue(_pending[fullKey], value)) {
+        _pending.remove(fullKey);
+      }
+      return ok;
+    });
+  }
 
-  /// Todas as chaves brutas do SharedPreferences (com prefixo `b3wm_`).
-  Set<String> getKeys() => _prefs?.getKeys() ?? {};
+  Future<bool> remove(String key) {
+    _pending.remove('$_prefix$key');
+    return _backend.removeKey('$_prefix$key');
+  }
 
-  /// Símbolos com config persistida (`Config_$symbol`).
-  /// Ex.: armazena `b3wm_Config_WINFUT` -> retorna `WINFUT`.
+  Future<void> flush() => _backend.flush();
+
+  Set<String> getKeys() => _all().keys.toSet();
+
   List<String> getConfigSymbols() {
     const fullPrefix = '${_prefix}Config_';
     final out = <String>[];
