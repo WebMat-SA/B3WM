@@ -394,6 +394,7 @@ class StateService extends ChangeNotifier {
   Future<void> commitXZoom() => _saveConfigForSymbol(_symbol);
 
   bool get isConnected => _signalRService.isConnected;
+  bool get isReconnecting => _signalRService.isReconnecting;
 
   // Config setters
   // Navegação (símbolo) NUNCA trava: só troca o que é exibido e recarregado
@@ -2432,7 +2433,30 @@ class StateService extends ChangeNotifier {
     _signalRService.onVwapUpdate = _handleVwapUpdate;
     _signalRService.onVwapHistory = _handleVwapHistory;
     _signalRService.onMarketWindow = _handleMarketWindow;
+    _signalRService.onConnectionRestored = _handleSignalRRestored;
+    _signalRService.onStateChanged = _handleSignalRStateChanged;
     if (_tradingApiService != null) _startTradingPolling();
+  }
+
+  void _handleSignalRStateChanged(SignalRStatus status) {
+    if (status == SignalRStatus.reconnecting) {
+      logD('[signalr] estado: reconectando');
+    }
+    notifyListeners();
+  }
+
+  /// A conexão foi recriada. Como o backend registra o pedido de janela por
+  /// `connectionId`, é preciso reenviá-lo; sem isso o push de
+  /// `ReceiveOnMarketWindow` deixa de chegar após uma queda.
+  void _handleSignalRRestored() {
+    if (_symbol.isEmpty) return;
+    logD('[signalr] conexão restaurada: re-registrando janela');
+    unawaited(_resubscribeMarketWindow());
+  }
+
+  Future<void> _resubscribeMarketWindow() async {
+    await _subscribeMarketWindow();
+    if (_marketWindow == null) await refreshMarketWindow();
   }
 
   void _handleVwapUpdate(VwapHistoryPoint point) {
@@ -3284,8 +3308,10 @@ class StateService extends ChangeNotifier {
         logD('[WATCHDOG] Chart sem update há ${elapsed.inSeconds}s - recovery');
 
         if (_signalRService.started && !_signalRService.isConnected) {
-          await _signalRService.startConnection(
-              _symbol, _currentConfig.timeFrame);
+          // Idempotente: não interrompe um reconnect em andamento; apenas
+          // garante que haja uma tentativa ativa quando o serviço estiver
+          // parado em `disconnected`.
+          await _signalRService.ensureConnected();
         }
       }
     });

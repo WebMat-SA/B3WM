@@ -383,6 +383,37 @@ String? exitOrderKind(OrderInfo order) {
 bool isExitOrderTag(OrderInfo order) =>
     exitOrderPositionTicket(order) != null;
 
+/// Classifica a saída em relação ao preço de referência **atual**.
+///
+/// Retorna 'tp' (gain/limit) quando o preço está do lado do lucro em relação
+/// ao mercado atual e 'sl' (stop) quando está do lado oposto. A entrada da
+/// posição não define o tipo: um stop pode ficar no lucro (trailing), desde
+/// que esteja abaixo do preço atual numa compra (ou acima, numa venda).
+String exitKindForPrice({
+  required bool isBuyPosition,
+  required double price,
+  required double referencePrice,
+}) {
+  final isGain =
+      isBuyPosition ? price > referencePrice : price < referencePrice;
+  return isGain ? 'tp' : 'sl';
+}
+
+/// Valida se [price] é um nível válido para o tipo [kind] ('tp' ou 'sl')
+/// contra o preço de referência atual.
+bool isValidExitPrice({
+  required bool isBuyPosition,
+  required String kind,
+  required double price,
+  required double referencePrice,
+}) {
+  if (referencePrice <= 0 || price <= 0) return false;
+  if (kind == 'tp') {
+    return isBuyPosition ? price > referencePrice : price < referencePrice;
+  }
+  return isBuyPosition ? price < referencePrice : price > referencePrice;
+}
+
 extension PositionPoints on PositionInfo {
   /// Pontos da posição em relação ao último preço: positivo quando a posição
   /// está no lucro, negativo no prejuízo. Compra e venda têm sinais opostos.

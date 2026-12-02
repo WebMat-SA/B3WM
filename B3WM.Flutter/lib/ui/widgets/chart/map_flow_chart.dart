@@ -1358,10 +1358,14 @@ class _MapFlowChartState extends State<MapFlowChart>
 
     var kind = _draggingExitKind;
     if (kind == null || _draggingExitFromEntry) {
-      if (price == pos.priceOpen) return;
-      final isBuy = pos.type == 'buy';
-      kind =
-          (isBuy ? price > pos.priceOpen : price < pos.priceOpen) ? 'tp' : 'sl';
+      final last = widget.data.lastPrice;
+      final reference = last > 0 ? last : pos.priceOpen;
+      if (price == reference) return;
+      kind = exitKindForPrice(
+        isBuyPosition: pos.type == 'buy',
+        price: price,
+        referencePrice: reference,
+      );
     }
     if (mounted) {
       setState(() {
@@ -1394,10 +1398,9 @@ class _MapFlowChartState extends State<MapFlowChart>
     );
   }
 
-  /// Valida o lado do gain/stop em relação à entrada e ao preço atual.
+  /// Valida o lado do gain/stop em relação ao preço atual.
   /// `kind` é 'tp' (gain) ou 'sl' (stop), como no arrasto do gráfico.
   bool _validateExitPrice(PositionInfo pos, String kind, double price) {
-    final last = widget.data.lastPrice;
     final entry = pos.priceOpen;
     if (entry <= 0) {
       _showTradeSnack('Preço de entrada indisponível para ajustar a ordem.',
@@ -1405,20 +1408,14 @@ class _MapFlowChartState extends State<MapFlowChart>
       return false;
     }
 
-    final isBuy = pos.type == 'buy';
-    final bool valid;
-    if (kind == 'tp') {
-      // Gain sempre no lado do lucro e à frente do preço atual.
-      valid = isBuy
-          ? price > entry && (last <= 0 || price > last)
-          : price < entry && (last <= 0 || price < last);
-    } else {
-      // Stop pode ir até o breakeven/lucro (trailing), mas nunca do lado
-      // errado do preço atual.
-      valid = last <= 0
-          ? (isBuy ? price < entry : price > entry)
-          : (isBuy ? price < last : price > last);
-    }
+    final last = widget.data.lastPrice;
+    final reference = last > 0 ? last : entry;
+    final valid = isValidExitPrice(
+      isBuyPosition: pos.type == 'buy',
+      kind: kind,
+      price: price,
+      referencePrice: reference,
+    );
     if (!valid) {
       _showTradeSnack(
         kind == 'tp'
@@ -1455,11 +1452,13 @@ class _MapFlowChartState extends State<MapFlowChart>
   }
 
   String _desiredExitKind(PositionInfo pos, double price) {
-    if (price == pos.priceOpen) return 'tp';
-    final isBuy = pos.type == 'buy';
-    return (isBuy ? price > pos.priceOpen : price < pos.priceOpen)
-        ? 'tp'
-        : 'sl';
+    final last = widget.data.lastPrice;
+    final reference = last > 0 ? last : pos.priceOpen;
+    return exitKindForPrice(
+      isBuyPosition: pos.type == 'buy',
+      price: price,
+      referencePrice: reference,
+    );
   }
 
   /// Saídas agora são ordens pendentes: gain = limit, stop = stop, lado

@@ -4,6 +4,7 @@ import 'package:provider/provider.dart';
 import '../../services/state_service.dart';
 import '../../models/defaults.dart';
 import 'locked_badge.dart';
+import 'mini_market_order.dart';
 import 'symbol_flag.dart';
 import 'timeframe_selector.dart';
 
@@ -125,6 +126,7 @@ class _MapFlowAppBarState extends State<MapFlowAppBar> {
       builder: (context, state, _) {
         final isLoading = state.isLoading;
         final connected = state.isConnected;
+        final reconnecting = state.isReconnecting;
 
         return Listener(
           onPointerDown: _handleBarPointerDown,
@@ -225,6 +227,8 @@ class _MapFlowAppBarState extends State<MapFlowAppBar> {
             ),
           ),
           actions: [
+            if (state.openOrdersVisible && !state.tradingPanelVisible)
+              const MiniMarketOrder(),
             Padding(
               padding: const EdgeInsets.only(right: 8),
               child: DropdownButtonHideUnderline(
@@ -266,12 +270,20 @@ class _MapFlowAppBarState extends State<MapFlowAppBar> {
             else
               IconButton(
                 icon: Icon(
-                  connected ? Icons.play_circle_filled : Icons.play_circle_outline,
+                  reconnecting
+                      ? Icons.sync
+                      : (connected
+                          ? Icons.play_circle_filled
+                          : Icons.play_circle_outline),
                   size: 20,
-                  color: connected ? Colors.green : Colors.grey,
+                  color: reconnecting
+                      ? Colors.amber
+                      : (connected ? Colors.green : Colors.grey),
                 ),
                 onPressed: () => state.loadData(),
-                tooltip: connected ? 'Conectado' : 'Conectar',
+                tooltip: reconnecting
+                    ? 'Reconectando...'
+                    : (connected ? 'Conectado' : 'Conectar'),
               ),
             IconButton(
               icon: Icon(Icons.monetization_on,

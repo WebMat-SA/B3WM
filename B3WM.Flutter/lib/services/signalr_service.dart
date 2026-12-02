@@ -12,7 +12,12 @@ import '../models/market_window.dart';
 import 'api_service.dart';
 import '../app_log.dart';
 
+enum SignalRStatus { disconnected, connecting, connected, reconnecting }
+
 class SignalRService {
+  static const _baseReconnectDelayMs = 2000;
+  static const _maxReconnectDelayMs = 30000;
+
   signalr.HubConnection? _hubConnection;
   final String _hubUrl;
   final ApiService _apiService;
@@ -22,10 +27,29 @@ class SignalRService {
   DateTime? _lastBarTime;
   DateTime? _lastBubbleTime;
   bool _started = false;
+  bool _disposed = false;
+  bool _restoring = false;
+  int _reconnectAttempt = 0;
+  Timer? _reconnectTimer;
+  Future<void>? _connectInFlight;
+  SignalRStatus _status = SignalRStatus.disconnected;
 
   bool get isConnected =>
+      _status == SignalRStatus.connected &&
       _hubConnection?.state == signalr.HubConnectionState.connected;
+  bool get isReconnecting =>
+      _status == SignalRStatus.reconnecting ||
+      _status == SignalRStatus.connecting;
+  SignalRStatus get status => _status;
   bool get started => _started;
+
+  /// Backoff exponencial (2s, 4s, 8s...) com teto de 30s.
+  static Duration nextReconnectDelay(int attempt) {
+    final exponent = attempt < 0 ? 0 : (attempt > 5 ? 5 : attempt);
+    final ms = _baseReconnectDelayMs * (1 << exponent);
+    return Duration(
+        milliseconds: ms > _maxReconnectDelayMs ? _maxReconnectDelayMs : ms);
+  }
 
   void Function(BarStorageItem)? onCloseBar;
   void Function(BubbleStorageItem)? onNewBubble;
@@ -44,76 +68,201 @@ class SignalRService {
   /// Janela vigente (intraday + diário) empurrada pelo backend a cada
   /// fechamento de candle — o app não calcula mais o automode localmente.
   void Function(MarketWindow)? onMarketWindow;
+  /// Disparado após qualquer reconexão (automática ou por retry próprio).
+  /// O backend guarda o estado por conexão, então a tela precisa se
+  /// re-registrar (ex.: `SetMarketWindowRequest`).
+  void Function()? onConnectionRestored;
+  /// Mudanças de estado para a UI (conectado/reconectando/desconectado).
+  void Function(SignalRStatus)? onStateChanged;
 
   SignalRService({required String hubUrl, required ApiService apiService})
       : _hubUrl = hubUrl,
         _apiService = apiService;
 
+  void _setStatus(SignalRStatus status) {
+    if (_status == status) return;
+    _status = status;
+    if (!_disposed) onStateChanged?.call(status);
+  }
+
   Future<void> startConnection(
       String symbol, int? timeFrame) async {
+    final symbolChanged = _symbol != symbol;
     _symbol = symbol;
     _timeFrame = timeFrame;
-
-    if (_hubConnection != null) {
-      await stopConnection();
+    if (symbolChanged) {
+      _lastBarTime = null;
+      _lastBubbleTime = null;
     }
+    _restoring = false;
 
     _started = true;
+    _reconnectTimer?.cancel();
+    _reconnectTimer = null;
+    _reconnectAttempt = 0;
+
+    // Serializa com uma conexão em andamento para não vazar/sobrepor hubs.
+    final inFlight = _connectInFlight;
+    if (inFlight != null) {
+      try {
+        await inFlight;
+      } catch (_) {}
+    }
+    _reconnectTimer?.cancel();
+    _reconnectTimer = null;
+
+    await _safeStopCurrentHub();
+    await _connect();
+  }
+
+  Future<void> _connect() async {
+    if (!_started || _disposed) return;
+    if (_connectInFlight != null) return;
+    final future = _connectInternal();
+    _connectInFlight = future;
+    try {
+      await future;
+    } finally {
+      if (identical(_connectInFlight, future)) _connectInFlight = null;
+    }
+  }
+
+  Future<void> _connectInternal() async {
+    _setStatus(SignalRStatus.connecting);
+
+    final connection = signalr.HubConnectionBuilder()
+        .withUrl(_hubUrl)
+        .withAutomaticReconnect()
+        .build();
+
+    connection.onreconnecting((Exception? error) {
+      logD('[signalr] reconectando: $error');
+      _setStatus(SignalRStatus.reconnecting);
+    });
+
+    connection.onreconnected((String? connectionId) async {
+      logD('[signalr] reconectado: $connectionId');
+      _reconnectAttempt = 0;
+      _setStatus(SignalRStatus.connected);
+      await _notifyRestored();
+    });
+
+    connection.onclose((Exception? error) {
+      logD('[signalr] conexão encerrada: $error');
+      if (identical(_hubConnection, connection)) {
+        _hubConnection = null;
+      }
+      _scheduleReconnect();
+    });
+
+    connection.on('ReceiveOnCloseBar', (List<dynamic>? args) => _handleCloseBar(args));
+    connection.on('ReceiveOnBubble', (List<dynamic>? args) => _handleBubble(args));
+    connection.on('ReceiveOnStructure', (List<dynamic>? args) => _handleStructure(args));
+    connection.on('ReceiveThrottlingData', (List<dynamic>? args) => _handleThrottlingData(args));
+    connection.on('ReceiveOnSignal', (List<dynamic>? args) => _handleSignal(args));
+    connection.on('ReceiveOnExtreme', (List<dynamic>? args) => _handleExtreme(args));
+    connection.on('ReceiveVwapUpdate', (List<dynamic>? args) => _handleVwapUpdate(args));
+    connection.on('ReceiveVwapHistory', (List<dynamic>? args) => _handleVwapHistory(args));
+    connection.on('ReceiveOnMarketWindow', (List<dynamic>? args) => _handleMarketWindow(args));
+
+    _hubConnection = connection;
 
     try {
-      _hubConnection = signalr.HubConnectionBuilder()
-          .withUrl(_hubUrl)
-          .withAutomaticReconnect()
-          .build();
+      await connection.start();
+      _reconnectAttempt = 0;
+      _setStatus(SignalRStatus.connected);
 
-      _hubConnection!.onreconnecting((Exception? error) {
-      });
+      final wasRestoring = _restoring;
+      _restoring = false;
 
-      _hubConnection!.onreconnected((String? connectionId) async {
-        if (_symbol != null) {
-          await _hubConnection!.invoke('JoinGroup', args: [_symbol!]);
-        }
-        if (_timeFrame != null && _lastBarTime != null) {
-          await _tryFetchMissedBars();
-        }
-        if (_lastBubbleTime != null) {
-          await _tryFetchMissedBubbles();
-        }
-      });
-
-      _hubConnection!.onclose((Exception? error) async {
-        await Future.delayed(const Duration(seconds: 3));
-        if (_started && _symbol != null) {
-          await startConnection(_symbol!, _timeFrame);
-        }
-      });
-
-      _hubConnection!.on('ReceiveOnCloseBar', (List<dynamic>? args) => _handleCloseBar(args));
-      _hubConnection!.on('ReceiveOnBubble', (List<dynamic>? args) => _handleBubble(args));
-      _hubConnection!.on('ReceiveOnStructure', (List<dynamic>? args) => _handleStructure(args));
-      _hubConnection!.on('ReceiveThrottlingData', (List<dynamic>? args) => _handleThrottlingData(args));
-      _hubConnection!.on('ReceiveOnSignal', (List<dynamic>? args) => _handleSignal(args));
-      _hubConnection!.on('ReceiveOnExtreme', (List<dynamic>? args) => _handleExtreme(args));
-      _hubConnection!.on('ReceiveVwapUpdate', (List<dynamic>? args) => _handleVwapUpdate(args));
-      _hubConnection!.on('ReceiveVwapHistory', (List<dynamic>? args) => _handleVwapHistory(args));
-      _hubConnection!.on('ReceiveOnMarketWindow', (List<dynamic>? args) => _handleMarketWindow(args));
-
-      await _hubConnection!.start();
-
-      if (_symbol != null) {
-        await _hubConnection!.invoke('JoinGroup', args: [_symbol!]);
+      await _joinGroup();
+      if (wasRestoring) {
+        // Conexão recriada após onclose: repõe grupo, dados perdidos e
+        // re-registra a janela de mercado no novo connectionId.
+        await _notifyRestored(joinGroup: false);
       }
-
     } catch (e) {
+      logD('[signalr] falha ao conectar: $e');
+      if (identical(_hubConnection, connection)) _hubConnection = null;
+      await _safeStopHub(connection);
+      _scheduleReconnect();
     }
+  }
+
+  void _scheduleReconnect() {
+    if (!_started || _disposed) return;
+    if (_reconnectTimer != null) return;
+
+    final delay = nextReconnectDelay(_reconnectAttempt);
+    _reconnectAttempt++;
+    _setStatus(SignalRStatus.reconnecting);
+    logD('[signalr] tentativa $_reconnectAttempt em ${delay.inSeconds}s');
+    _reconnectTimer = Timer(delay, () {
+      _reconnectTimer = null;
+      _restoring = true;
+      _connect();
+    });
+  }
+
+  /// Reforça a conexão sem interromper um reconnect em andamento. Usado pelo
+  /// watchdog como rede de segurança.
+  Future<void> ensureConnected() async {
+    if (!_started || _disposed) return;
+    if (_status == SignalRStatus.connecting ||
+        _status == SignalRStatus.reconnecting) {
+      return;
+    }
+    final state = _hubConnection?.state;
+    if (state == signalr.HubConnectionState.connected ||
+        state == signalr.HubConnectionState.connecting ||
+        state == signalr.HubConnectionState.reconnecting) {
+      return;
+    }
+    _reconnectTimer?.cancel();
+    _reconnectTimer = null;
+    _restoring = true;
+    await _connect();
+  }
+
+  Future<void> _joinGroup() async {
+    final connection = _hubConnection;
+    if (connection == null || _symbol == null) return;
+    try {
+      await connection.invoke('JoinGroup', args: [_symbol!]);
+    } catch (e) {
+      logD('[signalr] JoinGroup falhou: $e');
+    }
+  }
+
+  Future<void> _notifyRestored({bool joinGroup = true}) async {
+    if (!isConnected) return;
+    if (joinGroup) await _joinGroup();
+    await _tryFetchMissedBars();
+    await _tryFetchMissedBubbles();
+    if (isConnected) onConnectionRestored?.call();
+  }
+
+  Future<void> _safeStopHub(signalr.HubConnection? connection) async {
+    if (connection == null) return;
+    try {
+      await connection.stop();
+    } catch (_) {}
+  }
+
+  Future<void> _safeStopCurrentHub() async {
+    final connection = _hubConnection;
+    _hubConnection = null;
+    await _safeStopHub(connection);
   }
 
   Future<void> stopConnection() async {
     _started = false;
-    try {
-      await _hubConnection?.stop();
-    } catch (_) {}
-    _hubConnection = null;
+    _restoring = false;
+    _reconnectTimer?.cancel();
+    _reconnectTimer = null;
+    _reconnectAttempt = 0;
+    await _safeStopCurrentHub();
+    _setStatus(SignalRStatus.disconnected);
   }
 
   void _handleCloseBar(List<dynamic>? args) {
@@ -222,7 +371,7 @@ class SignalRService {
     DateTime? dailyFrom,
     DateTime? dailyTo,
   }) async {
-    if (_hubConnection == null) return null;
+    if (_hubConnection == null || !isConnected) return null;
     try {
       final result = await _hubConnection!.invoke('SetMarketWindowRequest', args: [
         {
@@ -288,6 +437,7 @@ class SignalRService {
   }
 
   Future<void> dispose() async {
+    _disposed = true;
     await stopConnection();
   }
 }

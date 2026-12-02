@@ -858,7 +858,6 @@ class _TradingDrawerState extends State<TradingDrawer> {
   Widget _buildHistorySection() {
     final state = context.watch<StateService>();
     final history = state.history;
-    final historyTotal = history.fold(0.0, (sum, d) => sum + d.profit);
     return LayoutBuilder(
       builder: (context, constraints) {
         final maxListH =
@@ -878,17 +877,6 @@ class _TradingDrawerState extends State<TradingDrawer> {
                 Text('Histórico (${history.length})',
                     style: const TextStyle(
                         fontSize: 13, fontWeight: FontWeight.w600)),
-                const SizedBox(width: 8),
-                history.isEmpty
-                    ? const SizedBox.shrink()
-                    : Text(
-                        '${historyTotal >= 0 ? "+" : ""}${historyTotal.toStringAsFixed(2)}',
-                        style: TextStyle(
-                          fontSize: 11,
-                          fontWeight: FontWeight.bold,
-                          color: historyTotal >= 0 ? Colors.green : Colors.red,
-                        ),
-                      ),
                 const Spacer(),
                 SizedBox(
                   height: 24,
