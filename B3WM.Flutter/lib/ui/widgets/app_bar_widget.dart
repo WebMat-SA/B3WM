@@ -227,8 +227,6 @@ class _MapFlowAppBarState extends State<MapFlowAppBar> {
             ),
           ),
           actions: [
-            if (state.openOrdersVisible && !state.tradingPanelVisible)
-              const MiniMarketOrder(),
             Padding(
               padding: const EdgeInsets.only(right: 8),
               child: DropdownButtonHideUnderline(
@@ -291,6 +289,14 @@ class _MapFlowAppBarState extends State<MapFlowAppBar> {
                   color: widget.tradingActive ? Colors.blue : Colors.grey),
               onPressed: widget.onTradingTap,
               tooltip: 'Trading Panel',
+            ),
+            AnimatedSize(
+              duration: const Duration(milliseconds: 300),
+              curve: Curves.easeInOut,
+              alignment: Alignment.centerRight,
+              child: (state.openOrdersVisible && !state.tradingPanelVisible)
+                  ? const MiniMarketOrder()
+                  : const SizedBox(width: 0, height: 28),
             ),
           ],
           ),
