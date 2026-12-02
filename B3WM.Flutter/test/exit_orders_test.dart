@@ -135,4 +135,76 @@ void main() {
       isFalse,
     );
   });
+
+  test('buy limit cruzada executa a mercado', () {
+    expect(
+      exitDragAction(
+        isBuy: true,
+        isStop: false,
+        price: 95.5,
+        lastPrice: 95,
+      ),
+      ExitDragAction.executeMarket,
+    );
+  });
+
+  test('buy limit do mesmo lado apenas move', () {
+    expect(
+      exitDragAction(
+        isBuy: true,
+        isStop: false,
+        price: 94,
+        lastPrice: 95,
+      ),
+      ExitDragAction.modify,
+    );
+  });
+
+  test('buy stop no lado errado é rejeitada', () {
+    expect(
+      exitDragAction(
+        isBuy: true,
+        isStop: true,
+        price: 94,
+        lastPrice: 95,
+      ),
+      ExitDragAction.reject,
+    );
+  });
+
+  test('buy stop do lado certo apenas move', () {
+    expect(
+      exitDragAction(
+        isBuy: true,
+        isStop: true,
+        price: 96,
+        lastPrice: 95,
+      ),
+      ExitDragAction.modify,
+    );
+  });
+
+  test('sell limit cruzada executa a mercado', () {
+    expect(
+      exitDragAction(
+        isBuy: false,
+        isStop: false,
+        price: 94,
+        lastPrice: 95,
+      ),
+      ExitDragAction.executeMarket,
+    );
+  });
+
+  test('sell stop no lado errado é rejeitada', () {
+    expect(
+      exitDragAction(
+        isBuy: false,
+        isStop: true,
+        price: 96,
+        lastPrice: 95,
+      ),
+      ExitDragAction.reject,
+    );
+  });
 }

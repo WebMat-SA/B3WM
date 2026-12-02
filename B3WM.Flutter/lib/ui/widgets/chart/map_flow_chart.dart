@@ -1451,16 +1451,6 @@ class _MapFlowChartState extends State<MapFlowChart>
     return order.type.contains('limit') ? 'gain' : 'stop';
   }
 
-  String _desiredExitKind(PositionInfo pos, double price) {
-    final last = widget.data.lastPrice;
-    final reference = last > 0 ? last : pos.priceOpen;
-    return exitKindForPrice(
-      isBuyPosition: pos.type == 'buy',
-      price: price,
-      referencePrice: reference,
-    );
-  }
-
   /// Saídas agora são ordens pendentes: gain = limit, stop = stop, lado
   /// contrário, volume fixo da posição. Nunca altera TP/SL da posição.
   Future<void> _placeOrModifyExitOrder(
@@ -1671,12 +1661,11 @@ class _MapFlowChartState extends State<MapFlowChart>
 
     final exitPos = _positionForExitTicket(_exitTicketOf(order));
     if (exitPos != null) {
-      final kind = _desiredExitKind(exitPos, price);
       return _LimitOrderPreview(
         price: price,
         y: y,
-        isBuy: exitPos.type == 'sell',
-        isStop: kind == 'sl',
+        isBuy: order.type.startsWith('buy'),
+        isStop: order.type.contains('stop'),
         volume: order.volume,
         distance: (price - exitPos.priceOpen).abs(),
       );
@@ -1713,10 +1702,29 @@ class _MapFlowChartState extends State<MapFlowChart>
         );
         return;
       }
-      final kind = _desiredExitKind(pos, price);
-      if (!_validateExitPrice(pos, kind, price)) return;
-      await _placeOrModifyExitOrder(pos, kind, price, draggedOrder: order);
-      return;
+      final action = exitDragAction(
+        isBuy: order.type.startsWith('buy'),
+        isStop: order.type.contains('stop'),
+        price: price,
+        lastPrice: last,
+      );
+      switch (action) {
+        case ExitDragAction.reject:
+          _showTradeSnack(
+            'Ordem stop não pode ser movida para além do preço atual.',
+            error: true,
+          );
+          return;
+        case ExitDragAction.executeMarket:
+          final success = await _cancelAndExecuteMarket(order);
+          if (success) {
+            await _cancelSiblingExits(pos);
+          }
+          return;
+        case ExitDragAction.modify:
+          await _modifyPendingOrder(order, price);
+          return;
+      }
     }
 
     final isBuy = order.type.startsWith('buy');
@@ -1777,8 +1785,8 @@ class _MapFlowChartState extends State<MapFlowChart>
     }
   }
 
-  Future<void> _cancelAndExecuteMarket(OrderInfo order) async {
-    if (!_cancellingTickets.add(order.ticket)) return;
+  Future<bool> _cancelAndExecuteMarket(OrderInfo order) async {
+    if (!_cancellingTickets.add(order.ticket)) return false;
     _startLoadingAnimation();
     if (mounted) setState(() {});
     final api = context.read<TradingApiService>();
@@ -1786,7 +1794,7 @@ class _MapFlowChartState extends State<MapFlowChart>
     final isBuy = order.type.startsWith('buy');
     try {
       final cancel = await api.cancelOrder(order.ticket);
-      if (!mounted) return;
+      if (!mounted) return false;
       if (cancel == null || !cancel.success) {
         final reason = cancel?.message.isNotEmpty == true
             ? cancel!.message
@@ -1798,7 +1806,7 @@ class _MapFlowChartState extends State<MapFlowChart>
           'Nada foi enviado a mercado.',
           error: true,
         );
-        return;
+        return false;
       }
 
       final result = await api.placeMarketOrder(MarketOrderRequest(
@@ -1807,7 +1815,7 @@ class _MapFlowChartState extends State<MapFlowChart>
         type: isBuy ? 'buy' : 'sell',
       ));
       await state.refreshTradingData();
-      if (!mounted) return;
+      if (!mounted) return false;
       if (result == null || !result.success) {
         final reason = result?.message.isNotEmpty == true
             ? result!.message
@@ -1819,17 +1827,48 @@ class _MapFlowChartState extends State<MapFlowChart>
           'falhou ($reason).',
           error: true,
         );
-        return;
+        return false;
       }
+      return true;
     } catch (e) {
       if (mounted) {
         _showTradeSnack('Erro ao executar ordem a mercado: $e', error: true);
       }
+      return false;
     } finally {
       _cancellingTickets.remove(order.ticket);
       _stopLoadingAnimationIfNeeded();
       if (mounted) setState(() {});
     }
+  }
+
+  /// Depois de fechar a posição por uma saída a mercado, remove as demais
+  /// saídas daquela posição imediatamente. Em fechamento parcial (posição
+  /// ainda existe) não mexe nas irmãs.
+  Future<void> _cancelSiblingExits(PositionInfo pos) async {
+    if (!mounted) return;
+    final api = context.read<TradingApiService>();
+    final state = context.read<StateService>();
+    await state.refreshTradingData();
+    if (!mounted) return;
+    if (state.positions.any((p) => p.ticket == pos.ticket)) return;
+
+    final siblings = state.orders
+        .where((order) => _exitTicketOf(order) == pos.ticket)
+        .toList();
+    if (siblings.isEmpty) return;
+
+    for (final sibling in siblings) {
+      final result = await api.cancelOrder(sibling.ticket);
+      if (!mounted) return;
+      if (result == null || !result.success) {
+        _showTradeSnack(
+          'Falha ao cancelar a saída irmã ${sibling.ticket}.',
+          error: true,
+        );
+      }
+    }
+    await state.refreshTradingData();
   }
 
   bool _isLeftMouseDown(PointerDownEvent event) {

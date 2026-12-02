@@ -414,6 +414,26 @@ bool isValidExitPrice({
   return isBuyPosition ? price < referencePrice : price > referencePrice;
 }
 
+/// Ação ao arrastar uma ordem de saída já existente.
+enum ExitDragAction { modify, executeMarket, reject }
+
+/// Reproduz a regra das pendentes normais: limit cruzada executa a mercado,
+/// stop no lado errado é rejeitado, caso contrário apenas move.
+ExitDragAction exitDragAction({
+  required bool isBuy,
+  required bool isStop,
+  required double price,
+  required double lastPrice,
+}) {
+  if (lastPrice <= 0 || price <= 0) return ExitDragAction.reject;
+  if (isStop) {
+    final wrongSide = isBuy ? price < lastPrice : price > lastPrice;
+    return wrongSide ? ExitDragAction.reject : ExitDragAction.modify;
+  }
+  final crossed = isBuy ? price > lastPrice : price < lastPrice;
+  return crossed ? ExitDragAction.executeMarket : ExitDragAction.modify;
+}
+
 extension PositionPoints on PositionInfo {
   /// Pontos da posição em relação ao último preço: positivo quando a posição
   /// está no lucro, negativo no prejuízo. Compra e venda têm sinais opostos.
