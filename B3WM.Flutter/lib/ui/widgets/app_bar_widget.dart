@@ -283,13 +283,6 @@ class _MapFlowAppBarState extends State<MapFlowAppBar> {
                     ? 'Reconectando...'
                     : (connected ? 'Conectado' : 'Conectar'),
               ),
-            IconButton(
-              icon: Icon(Icons.monetization_on,
-                  size: 20,
-                  color: widget.tradingActive ? Colors.blue : Colors.grey),
-              onPressed: widget.onTradingTap,
-              tooltip: 'Trading Panel',
-            ),
             AnimatedSize(
               duration: const Duration(milliseconds: 300),
               curve: Curves.easeInOut,
@@ -297,6 +290,13 @@ class _MapFlowAppBarState extends State<MapFlowAppBar> {
               child: (state.openOrdersVisible && !state.tradingPanelVisible)
                   ? const MiniMarketOrder()
                   : const SizedBox(width: 0, height: 28),
+            ),
+            IconButton(
+              icon: Icon(Icons.monetization_on,
+                  size: 20,
+                  color: widget.tradingActive ? Colors.blue : Colors.grey),
+              onPressed: widget.onTradingTap,
+              tooltip: 'Trading Panel',
             ),
           ],
           ),
