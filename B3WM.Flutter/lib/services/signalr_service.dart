@@ -32,6 +32,7 @@ class SignalRService {
   int _reconnectAttempt = 0;
   Timer? _reconnectTimer;
   Future<void>? _connectInFlight;
+  Future<void>? _missedBubblesInFlight;
   SignalRStatus _status = SignalRStatus.disconnected;
 
   bool get isConnected =>
@@ -55,6 +56,7 @@ class SignalRService {
   void Function(BubbleStorageItem)? onNewBubble;
   void Function(VolumeLevelStorageItem)? onVolumeUpdate;
   void Function(BarStorageItem)? onCurrentBar;
+
   /// Snapshot ao vivo da barra diária (TF 1440), que chega no mesmo payload
   /// do throttling — espelha o caminho da barra corrente intraday.
   void Function(BarStorageItem)? onDailyBar;
@@ -65,13 +67,16 @@ class SignalRService {
   void Function(List<BubbleStorageItem>)? onMissedBubbles;
   void Function(VwapHistoryPoint)? onVwapUpdate;
   void Function(List<VwapHistoryPoint>)? onVwapHistory;
+
   /// Janela vigente (intraday + diário) empurrada pelo backend a cada
   /// fechamento de candle — o app não calcula mais o automode localmente.
   void Function(MarketWindow)? onMarketWindow;
+
   /// Disparado após qualquer reconexão (automática ou por retry próprio).
   /// O backend guarda o estado por conexão, então a tela precisa se
   /// re-registrar (ex.: `SetMarketWindowRequest`).
   void Function()? onConnectionRestored;
+
   /// Mudanças de estado para a UI (conectado/reconectando/desconectado).
   void Function(SignalRStatus)? onStateChanged;
 
@@ -85,8 +90,7 @@ class SignalRService {
     if (!_disposed) onStateChanged?.call(status);
   }
 
-  Future<void> startConnection(
-      String symbol, int? timeFrame) async {
+  Future<void> startConnection(String symbol, int? timeFrame) async {
     final symbolChanged = _symbol != symbol;
     _symbol = symbol;
     _timeFrame = timeFrame;
@@ -128,6 +132,12 @@ class SignalRService {
   }
 
   Future<void> _connectInternal() async {
+    // Garante no máximo UMA conexão viva: se ainda houver uma conexão
+    // corrente (ex.: timer de reconnect disparado após um stop intencional),
+    // encerra antes de criar a nova. Sem isso sobravam sockets "zumbis"
+    // recebendo os mesmos eventos e duplicando bubbles na tela.
+    await _safeStopCurrentHub();
+
     _setStatus(SignalRStatus.connecting);
 
     final connection = signalr.HubConnectionBuilder()
@@ -135,12 +145,18 @@ class SignalRService {
         .withAutomaticReconnect()
         .build();
 
+    // Só a conexão corrente pode despachar eventos/estado. Conexões antigas
+    // que ainda estejam fechando são ignoradas para não duplicar dados.
+    bool isCurrent() => identical(_hubConnection, connection);
+
     connection.onreconnecting((Exception? error) {
+      if (!isCurrent()) return;
       logD('[signalr] reconectando: $error');
       _setStatus(SignalRStatus.reconnecting);
     });
 
     connection.onreconnected((String? connectionId) async {
+      if (!isCurrent()) return;
       logD('[signalr] reconectado: $connectionId');
       _reconnectAttempt = 0;
       _setStatus(SignalRStatus.connected);
@@ -148,22 +164,41 @@ class SignalRService {
     });
 
     connection.onclose((Exception? error) {
+      // Fechamento de conexão substituída/parada de propósito não deve
+      // agendar um reconnect (era o que criava conexões paralelas).
+      if (!isCurrent()) return;
       logD('[signalr] conexão encerrada: $error');
-      if (identical(_hubConnection, connection)) {
-        _hubConnection = null;
-      }
+      _hubConnection = null;
       _scheduleReconnect();
     });
 
-    connection.on('ReceiveOnCloseBar', (List<dynamic>? args) => _handleCloseBar(args));
-    connection.on('ReceiveOnBubble', (List<dynamic>? args) => _handleBubble(args));
-    connection.on('ReceiveOnStructure', (List<dynamic>? args) => _handleStructure(args));
-    connection.on('ReceiveThrottlingData', (List<dynamic>? args) => _handleThrottlingData(args));
-    connection.on('ReceiveOnSignal', (List<dynamic>? args) => _handleSignal(args));
-    connection.on('ReceiveOnExtreme', (List<dynamic>? args) => _handleExtreme(args));
-    connection.on('ReceiveVwapUpdate', (List<dynamic>? args) => _handleVwapUpdate(args));
-    connection.on('ReceiveVwapHistory', (List<dynamic>? args) => _handleVwapHistory(args));
-    connection.on('ReceiveOnMarketWindow', (List<dynamic>? args) => _handleMarketWindow(args));
+    connection.on('ReceiveOnCloseBar', (List<dynamic>? args) {
+      if (isCurrent()) _handleCloseBar(args);
+    });
+    connection.on('ReceiveOnBubble', (List<dynamic>? args) {
+      if (isCurrent()) _handleBubble(args);
+    });
+    connection.on('ReceiveOnStructure', (List<dynamic>? args) {
+      if (isCurrent()) _handleStructure(args);
+    });
+    connection.on('ReceiveThrottlingData', (List<dynamic>? args) {
+      if (isCurrent()) _handleThrottlingData(args);
+    });
+    connection.on('ReceiveOnSignal', (List<dynamic>? args) {
+      if (isCurrent()) _handleSignal(args);
+    });
+    connection.on('ReceiveOnExtreme', (List<dynamic>? args) {
+      if (isCurrent()) _handleExtreme(args);
+    });
+    connection.on('ReceiveVwapUpdate', (List<dynamic>? args) {
+      if (isCurrent()) _handleVwapUpdate(args);
+    });
+    connection.on('ReceiveVwapHistory', (List<dynamic>? args) {
+      if (isCurrent()) _handleVwapHistory(args);
+    });
+    connection.on('ReceiveOnMarketWindow', (List<dynamic>? args) {
+      if (isCurrent()) _handleMarketWindow(args);
+    });
 
     _hubConnection = connection;
 
@@ -273,11 +308,26 @@ class SignalRService {
     onCloseBar?.call(bar);
   }
 
+  /// Cursor do último bubble conhecido. Só avança (nunca retrocede), para o
+  /// `since` do reconnect não re-solicitar um lote já recebido.
+  void _advanceBubbleTime(DateTime time) {
+    if (_lastBubbleTime == null || time.isAfter(_lastBubbleTime!)) {
+      _lastBubbleTime = time;
+    }
+  }
+
+  /// Semeia o cursor de bubbles com o histórico já carregado pela tela.
+  /// Evita refetch de um lote antigo na primeira reconexão.
+  void seedBubbleCursor(DateTime? time) {
+    if (time == null) return;
+    _advanceBubbleTime(time);
+  }
+
   void _handleBubble(List<dynamic>? args) {
     if (args == null || args.isEmpty) return;
     final json = args[0] as Map<String, dynamic>;
     final bubble = BubbleStorageItem.fromJson(json);
-    _lastBubbleTime = bubble.date;
+    _advanceBubbleTime(bubble.date);
     onNewBubble?.call(bubble);
   }
 
@@ -297,14 +347,12 @@ class SignalRService {
     VolumeLevelStorageItem? currentVolume;
 
     if (_timeFrame != null) {
-      currentBar = data.candle
-          .where((c) => c.timeFrame == _timeFrame)
-          .firstOrNull;
+      currentBar =
+          data.candle.where((c) => c.timeFrame == _timeFrame).firstOrNull;
     }
     // A barra 1440 vinha no payload mas era descartada pelo filtro acima —
     // por isso o candle diário nunca atualizava como o 2min.
-    final dailyBar =
-        data.candle.where((c) => c.timeFrame == 1440).firstOrNull;
+    final dailyBar = data.candle.where((c) => c.timeFrame == 1440).firstOrNull;
     currentVolume = data.volume;
 
     if (currentBar != null) {
@@ -373,7 +421,8 @@ class SignalRService {
   }) async {
     if (_hubConnection == null || !isConnected) return null;
     try {
-      final result = await _hubConnection!.invoke('SetMarketWindowRequest', args: [
+      final result =
+          await _hubConnection!.invoke('SetMarketWindowRequest', args: [
         {
           'symbol': symbol,
           'timeFrame': timeFrame,
@@ -413,8 +462,8 @@ class SignalRService {
   Future<void> _tryFetchMissedBars() async {
     if (_symbol == null || _timeFrame == null || _lastBarTime == null) return;
     try {
-      final missed =
-          await _apiService.getLiveBarsSince(_symbol!, _timeFrame!, _lastBarTime!);
+      final missed = await _apiService.getLiveBarsSince(
+          _symbol!, _timeFrame!, _lastBarTime!);
       if (missed.isNotEmpty) {
         onMissedBars?.call(missed);
       }
@@ -425,12 +474,39 @@ class SignalRService {
 
   Future<void> _tryFetchMissedBubbles() async {
     if (_symbol == null || _lastBubbleTime == null) return;
+    // Single-flight: notificações de restauração concorrentes (auto-reconnect
+    // + watchdog) não devem buscar o mesmo lote em paralelo.
+    final inFlight = _missedBubblesInFlight;
+    if (inFlight != null) {
+      await inFlight;
+      return;
+    }
+    final future = _fetchMissedBubbles();
+    _missedBubblesInFlight = future;
     try {
-      final missed =
-          await _apiService.getLiveBubblesSince(_symbol!, _lastBubbleTime!);
-      if (missed.isNotEmpty) {
-        onMissedBubbles?.call(missed);
+      await future;
+    } finally {
+      if (identical(_missedBubblesInFlight, future)) {
+        _missedBubblesInFlight = null;
       }
+    }
+  }
+
+  Future<void> _fetchMissedBubbles() async {
+    final symbol = _symbol;
+    final since = _lastBubbleTime;
+    if (symbol == null || since == null) return;
+    try {
+      final missed = await _apiService.getLiveBubblesSince(symbol, since);
+      if (missed.isEmpty) return;
+      onMissedBubbles?.call(missed);
+      // Avança o cursor para o bubble mais recente do lote, senão a próxima
+      // reconexão re-solicita e re-anexa exatamente o mesmo conjunto.
+      var newest = missed.first.date;
+      for (final b in missed) {
+        if (b.date.isAfter(newest)) newest = b.date;
+      }
+      _advanceBubbleTime(newest);
     } catch (e) {
       logD('Failed to fetch missed bubbles: $e');
     }

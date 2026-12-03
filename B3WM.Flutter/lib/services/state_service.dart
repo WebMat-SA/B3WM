@@ -2660,6 +2660,23 @@ class StateService extends ChangeNotifier {
       _isLoading = false;
 
       await _signalRService.startConnection(_symbol, _currentConfig.timeFrame);
+      // Semeia o cursor de bubbles com o último bubble de HOJE já carregado,
+      // para uma reconexão não re-solicitar um lote já presente na tela.
+      // Só considera hoje: em histórico o feed ao vivo é de outra data e não
+      // deve mover o `since` para trás.
+      final now = DateTime.now();
+      DateTime? latestToday;
+      for (final b in _bubbles) {
+        if (b.date.year != now.year ||
+            b.date.month != now.month ||
+            b.date.day != now.day) {
+          continue;
+        }
+        if (latestToday == null || b.date.isAfter(latestToday)) {
+          latestToday = b.date;
+        }
+      }
+      _signalRService.seedBubbleCursor(latestToday);
       // For multi-day, refresh structures for the end date (today)
       final refreshDate = _currentConfig.dateRangeMode == DateRangeMode.intraday
           ? _displayDate!
