@@ -2279,6 +2279,42 @@ class _MapFlowChartState extends State<MapFlowChart>
     return scale.childY(price, chartHeight);
   }
 
+  ChartFixedPainter _buildFixedPainter({
+    required double candleAreaWidth,
+    required double candleAreaHeight,
+    required bool chipsOnly,
+    double? hoverY,
+    int? hoverCandleIndex,
+  }) {
+    return ChartFixedPainter(
+      data: widget.data,
+      candleAreaWidth: candleAreaWidth,
+      candleAreaHeight: candleAreaHeight,
+      yZoom: _yZoom,
+      priceScale: _yScale,
+      controller: _controller,
+      hoverY: hoverY,
+      hoverCandleIndex: hoverCandleIndex,
+      closingTickets: _closingTickets,
+      cancellingTickets: _cancellingTickets,
+      hiddenOrderTickets: _dragOrderMoved && _draggingOrder != null
+          ? {_draggingOrder!.ticket}
+          : const {},
+      hiddenExitPositionTicket:
+          _draggingExitMoved && _draggingExitPosition != null
+              ? _draggingExitPosition!.ticket
+              : null,
+      hiddenExitKind: _draggingExitMoved ? _draggingExitKind : null,
+      hoveredClosePositionTicket: _hoveredClosePositionTicket,
+      hoveredCloseOrderTicket: _hoveredCloseOrderTicket,
+      hoveredCloseExitTicket: _hoveredCloseExit?.ticket,
+      hoveredCloseExitKind: _hoveredCloseExit?.kind,
+      cancellingExitKeys: _cancellingExitKeys,
+      loadingAnimation: _loadingCtrl.value,
+      chipsOnly: chipsOnly,
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     _cleanupStaleTickets();
@@ -2355,31 +2391,12 @@ class _MapFlowChartState extends State<MapFlowChart>
           children: [
             Positioned.fill(
               child: CustomPaint(
-                painter: ChartFixedPainter(
-                  data: data,
+                painter: _buildFixedPainter(
                   candleAreaWidth: candleAreaWidth,
                   candleAreaHeight: candleAreaHeight,
-                  yZoom: _yZoom,
-                  priceScale: _yScale,
-                  controller: _controller,
+                  chipsOnly: false,
                   hoverY: preview == null ? _hoverY : null,
                   hoverCandleIndex: _effectiveHoverIndex(),
-                  closingTickets: _closingTickets,
-                  cancellingTickets: _cancellingTickets,
-                  hiddenOrderTickets: _dragOrderMoved && _draggingOrder != null
-                      ? {_draggingOrder!.ticket}
-                      : const {},
-                  hiddenExitPositionTicket:
-                      _draggingExitMoved && _draggingExitPosition != null
-                          ? _draggingExitPosition!.ticket
-                          : null,
-                  hiddenExitKind: _draggingExitMoved ? _draggingExitKind : null,
-                  hoveredClosePositionTicket: _hoveredClosePositionTicket,
-                  hoveredCloseOrderTicket: _hoveredCloseOrderTicket,
-                  hoveredCloseExitTicket: _hoveredCloseExit?.ticket,
-                  hoveredCloseExitKind: _hoveredCloseExit?.kind,
-                  cancellingExitKeys: _cancellingExitKeys,
-                  loadingAnimation: _loadingCtrl.value,
                 ),
               ),
             ),
@@ -2681,6 +2698,19 @@ class _MapFlowChartState extends State<MapFlowChart>
                         ),
                       ),
                     ),
+                  ),
+                ),
+              ),
+            ),
+            // Chips de ordem/posição desenhados acima dos candles; as linhas
+            // continuam na camada de fundo (ChartFixedPainter padrão).
+            Positioned.fill(
+              child: IgnorePointer(
+                child: CustomPaint(
+                  painter: _buildFixedPainter(
+                    candleAreaWidth: candleAreaWidth,
+                    candleAreaHeight: candleAreaHeight,
+                    chipsOnly: true,
                   ),
                 ),
               ),

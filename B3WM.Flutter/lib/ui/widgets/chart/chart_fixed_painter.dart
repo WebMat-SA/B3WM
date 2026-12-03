@@ -35,6 +35,11 @@ class ChartFixedPainter extends CustomPainter {
   final Set<String> cancellingExitKeys;
   final double loadingAnimation;
 
+  /// Quando `true`, desenha apenas os chips (boxes) de ordens/posições,
+  /// sem fundo, eixos ou linhas. Usado por uma segunda camada acima dos
+  /// candles para que os chips não fiquem atrás deles.
+  final bool chipsOnly;
+
   static const double marginLeft = 8;
   static const double marginRight = 8;
   static const double marginTop = 8;
@@ -92,6 +97,7 @@ class ChartFixedPainter extends CustomPainter {
     this.hoveredCloseExitKind,
     this.cancellingExitKeys = const {},
     this.loadingAnimation = 0,
+    this.chipsOnly = false,
   });
 
   double get chartRight => marginLeft + candleAreaWidth;
@@ -123,6 +129,16 @@ class ChartFixedPainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     if (data.candles.isEmpty) {
+      return;
+    }
+    if (chipsOnly) {
+      canvas.save();
+      canvas.clipRect(
+          Rect.fromLTWH(marginLeft, marginTop, candleAreaWidth, chartHeight));
+      _drawPositionChips(canvas);
+      _drawPositionExitChips(canvas);
+      _drawOrderChips(canvas);
+      canvas.restore();
       return;
     }
     _drawBackground(canvas, size);
@@ -620,6 +636,16 @@ class ChartFixedPainter extends CustomPainter {
         ..color = color.withValues(alpha: 0.9)
         ..strokeWidth = 1.6;
       canvas.drawLine(Offset(marginLeft, y), Offset(chartRight, y), paint);
+    }
+  }
+
+  void _drawPositionChips(Canvas canvas) {
+    for (final pos in data.positions) {
+      final y = _priceToY(pos.priceOpen);
+      if (y < marginTop || y > marginTop + chartHeight) continue;
+
+      final isBuy = pos.type == 'buy';
+      final color = isBuy ? tradeBuyColor : tradeSellColor;
 
       final last = data.lastPrice > 0 ? data.lastPrice : pos.priceCurrent;
       final points = last > 0 ? pos.pointsAt(last) : 0.0;
@@ -685,6 +711,45 @@ class ChartFixedPainter extends CustomPainter {
       ..strokeWidth = 1.3;
     _drawDashedLine(
         canvas, Offset(marginLeft, y), Offset(chartRight, y), paint);
+  }
+
+  void _drawPositionExitChips(Canvas canvas) {
+    if (data.timeFrame >= 1440 || !data.openOrdersVisible) return;
+    for (final pos in data.positions) {
+      final exitColor = pos.type == 'buy' ? tradeSellColor : tradeBuyColor;
+      if (pos.tp > 0) {
+        _drawPositionExitChip(
+          canvas,
+          pos: pos,
+          price: pos.tp,
+          kind: 'tp',
+          color: exitColor,
+        );
+      }
+      if (pos.sl > 0) {
+        _drawPositionExitChip(
+          canvas,
+          pos: pos,
+          price: pos.sl,
+          kind: 'sl',
+          color: exitColor,
+        );
+      }
+    }
+  }
+
+  void _drawPositionExitChip(
+    Canvas canvas, {
+    required PositionInfo pos,
+    required double price,
+    required String kind,
+    required Color color,
+  }) {
+    if (hiddenExitPositionTicket == pos.ticket && hiddenExitKind == kind) {
+      return;
+    }
+    final y = _priceToY(price);
+    if (y < marginTop || y > marginTop + chartHeight) return;
 
     final key = '${pos.ticket}:$kind';
     final hovered =
@@ -719,14 +784,26 @@ class ChartFixedPainter extends CustomPainter {
         ..strokeWidth = isExit ? 1.3 : 1.2;
       _drawDashedLine(
           canvas, Offset(marginLeft, y), Offset(chartRight, y), paint);
+    }
+  }
+
+  void _drawOrderChips(Canvas canvas) {
+    for (final order in data.orders) {
+      if (hiddenOrderTickets.contains(order.ticket)) continue;
+      final y = _priceToY(order.priceOpen);
+      if (y < marginTop || y > marginTop + chartHeight) continue;
+
+      final isBuy = order.type.startsWith('buy');
+      final color = isBuy ? tradeBuyColor : tradeSellColor;
+      final exitPos = _positionForExitOrder(order);
+      final isExit = exitPos != null;
 
       final last = data.lastPrice;
       final points = isExit
           ? (order.priceOpen - exitPos.priceOpen).abs()
           : (last > 0 ? order.distancePointsAt(last) : 0.0);
-      final metric = (isExit || last > 0)
-          ? formatTradePoints(points, data.symbol)
-          : '';
+      final metric =
+          (isExit || last > 0) ? formatTradePoints(points, data.symbol) : '';
       _drawTradeChip(
         canvas,
         y: y,
