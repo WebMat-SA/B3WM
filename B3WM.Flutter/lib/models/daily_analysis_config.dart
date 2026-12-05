@@ -229,5 +229,5 @@ class DailyAnalysisConfig {
 
   /// Clamp da escala X absoluta (`0.001..5.0`); `null` (ausente) = auto-fit.
   static double? clampXZoom(num? v) =>
-      v == null ? null : v.toDouble().clamp(0.001, 5.0).toDouble();
+      v?.toDouble().clamp(0.001, 5.0).toDouble();
 }

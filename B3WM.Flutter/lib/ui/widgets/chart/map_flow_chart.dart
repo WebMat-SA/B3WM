@@ -77,8 +77,8 @@ class _MapFlowChartState extends State<MapFlowChart>
   double _lastFitAreaHeight = 0;
   double _lastCandleAreaHeight = 0;
   Matrix4? _gestureStartMatrix;
-  double _gestureStartScale = 1;
-  Offset _gestureAccumDelta = Offset.zero;
+  final double _gestureStartScale = 1;
+  final Offset _gestureAccumDelta = Offset.zero;
   double _minAllowedScale = 0.7;
   bool _isClamping = false;
   final Set<int> _closingTickets = {};

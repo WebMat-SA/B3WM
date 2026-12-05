@@ -271,8 +271,8 @@ class ChartFixedPainter extends CustomPainter {
       final barWidth = (v.total / maxVol) * profileW;
 
       final color = v.isPoc
-          ? const Color(0xFFFF6400).withOpacity(data.profileOpacity)
-          : const Color(0xFF6496ff).withOpacity(data.profileOpacity);
+          ? const Color(0xFFFF6400).withValues(alpha: data.profileOpacity)
+          : const Color(0xFF6496ff).withValues(alpha: data.profileOpacity);
 
       final paint = Paint()..color = color;
       canvas.drawRect(
@@ -281,7 +281,7 @@ class ChartFixedPainter extends CustomPainter {
           paint);
 
       final borderPaint = Paint()
-        ..color = color.withOpacity(data.profileOpacity * 0.6)
+        ..color = color.withValues(alpha: data.profileOpacity * 0.6)
         ..style = PaintingStyle.stroke
         ..strokeWidth = 0.5;
       canvas.drawRect(
@@ -299,7 +299,7 @@ class ChartFixedPainter extends CustomPainter {
     final scaleX = m[0];
     final tx = m.getTranslation().x;
 
-    final stepX = ChartFixedPainter.candleStep;
+    const stepX = ChartFixedPainter.candleStep;
     final x1 = marginLeft +
         (data.rangeStart.clamp(0, data.candles.length - 1) * stepX +
                 stepX / 2) *
@@ -324,7 +324,7 @@ class ChartFixedPainter extends CustomPainter {
     final scaleX = m[0];
     final tx = m.getTranslation().x;
 
-    final stepX = ChartFixedPainter.candleStep;
+    const stepX = ChartFixedPainter.candleStep;
 
     final paint = Paint()
       ..color = const Color(0x26c8c8c8)
@@ -371,7 +371,7 @@ class ChartFixedPainter extends CustomPainter {
   void _drawExtremeGroup(Canvas canvas, ExtremeLineData ex) {
     void drawLines(List<double> prices, Color color) {
       final paint = Paint()
-        ..color = color.withOpacity(ex.opacity)
+        ..color = color.withValues(alpha: ex.opacity)
         ..strokeWidth = 1;
       for (final price in prices) {
         final y = _priceToY(price);
@@ -399,7 +399,7 @@ class ChartFixedPainter extends CustomPainter {
       final y = _priceToY(price);
       if (y < marginTop || y > marginTop + chartHeight) return;
       final paint = Paint()
-        ..color = color.withOpacity(pv.opacity)
+        ..color = color.withValues(alpha: pv.opacity)
         ..strokeWidth = 1.2;
       canvas.drawLine(Offset(marginLeft, y),
           Offset(chartRight - rightLabelMargin, y), paint);
@@ -408,7 +408,7 @@ class ChartFixedPainter extends CustomPainter {
         text: TextSpan(
           text: key,
           style: TextStyle(
-            color: color.withOpacity(pv.opacity),
+            color: color.withValues(alpha: pv.opacity),
             fontSize: 9,
             fontWeight: FontWeight.bold,
           ),
@@ -438,7 +438,7 @@ class ChartFixedPainter extends CustomPainter {
     final tx = m.getTranslation().x;
 
     final paint = Paint()
-      ..color = data.vwapColor.withOpacity(data.vwapOpacity)
+      ..color = data.vwapColor.withValues(alpha: data.vwapOpacity)
       ..strokeWidth = 1.5
       ..style = PaintingStyle.stroke;
 
@@ -878,7 +878,7 @@ class ChartFixedPainter extends CustomPainter {
       maxLines: 1,
     )..layout();
 
-    final left = marginLeft + tradeChipLeft;
+    const left = marginLeft + tradeChipLeft;
     final textLeftLocal = showClose
         ? _tradeChipTextLeftLocal
         : tradeChipLeft + tradeChipAccentWidth + tradeChipPaddingLeft;
@@ -1005,7 +1005,7 @@ class ChartFixedPainter extends CustomPainter {
     if (length <= 0) return;
     const dashLen = 6.0;
     const gapLen = 4.0;
-    final total = dashLen + gapLen;
+    const total = dashLen + gapLen;
     final count = (length / total).floor();
 
     final ux = dx / length;

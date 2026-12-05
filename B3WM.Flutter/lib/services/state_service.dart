@@ -56,7 +56,7 @@ class StateService extends ChangeNotifier {
   bool _isLoading = false;
   bool get isLoading => _isLoading;
 
-  int _throttlingDelayMs = 500;
+  final int _throttlingDelayMs = 500;
   int get throttlingDelayMs => _throttlingDelayMs;
 
   List<BarStorageItem> _bars = [];
@@ -327,7 +327,7 @@ class StateService extends ChangeNotifier {
 
   /// Ajuste imediato com persistência (uso programático e reset do gráfico).
   void setXZoom(double? v, {bool isDaily = false}) {
-    final clamped = v == null ? null : v.clamp(minXZoom, maxXZoom).toDouble();
+    final clamped = v?.clamp(minXZoom, maxXZoom).toDouble();
     if (isDaily) {
       _currentConfig.daily.xZoom = clamped;
     } else {
@@ -3572,7 +3572,9 @@ class StateService extends ChangeNotifier {
       return;
     }
     if (structure.symbol != _symbol ||
-        structure.timeFrame != _currentConfig.timeFrame) return;
+        structure.timeFrame != _currentConfig.timeFrame) {
+      return;
+    }
     if (!_isInLoadedRange(structure.date)) return;
     _structures.add(structure);
     if (_lastUpBorder != null && structure.upBorder != _lastUpBorder) {

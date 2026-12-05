@@ -84,7 +84,7 @@ class ChartPainter extends CustomPainter {
 
     void drawLine(List<double?> vals, Color color, bool dashed) {
       final paint = Paint()
-        ..color = color.withOpacity(s.opacity)
+        ..color = color.withValues(alpha: s.opacity)
         ..strokeWidth = 1;
 
       Offset? prev;
@@ -128,7 +128,7 @@ class ChartPainter extends CustomPainter {
     if (length <= 0) return;
     const dashLen = 6.0;
     const gapLen = 4.0;
-    final total = dashLen + gapLen;
+    const total = dashLen + gapLen;
     final count = (length / total).floor();
 
     final ux = dx / length;
@@ -237,12 +237,12 @@ class ChartPainter extends CustomPainter {
       final r = data.bubbleRadius(b.amount);
       if (r < 2) continue;
       final fillPaint = Paint()
-        ..color = data.colorSeller.withOpacity(data.bubbleOpacity)
+        ..color = data.colorSeller.withValues(alpha: data.bubbleOpacity)
         ..style = PaintingStyle.fill;
       _drawAspectCircle(canvas, Offset(x, y), r, fillPaint);
       final strokeOpacity = (data.bubbleOpacity + 0.3).clamp(0.0, 1.0);
       final strokePaint = Paint()
-        ..color = data.colorSeller.withOpacity(strokeOpacity)
+        ..color = data.colorSeller.withValues(alpha: strokeOpacity)
         ..style = PaintingStyle.stroke
         ..strokeWidth = data.bubbleStrokeWidth(b.amount, b.threshold);
       _drawAspectCircle(canvas, Offset(x, y), r, strokePaint);
@@ -254,12 +254,12 @@ class ChartPainter extends CustomPainter {
       final r = data.bubbleRadius(b.amount);
       if (r < 2) continue;
       final fillPaint = Paint()
-        ..color = data.colorBuyer.withOpacity(data.bubbleOpacity)
+        ..color = data.colorBuyer.withValues(alpha: data.bubbleOpacity)
         ..style = PaintingStyle.fill;
       _drawAspectCircle(canvas, Offset(x, y), r, fillPaint);
       final strokeOpacity = (data.bubbleOpacity + 0.3).clamp(0.0, 1.0);
       final strokePaint = Paint()
-        ..color = data.colorBuyer.withOpacity(strokeOpacity)
+        ..color = data.colorBuyer.withValues(alpha: strokeOpacity)
         ..style = PaintingStyle.stroke
         ..strokeWidth = data.bubbleStrokeWidth(b.amount, b.threshold);
       _drawAspectCircle(canvas, Offset(x, y), r, strokePaint);

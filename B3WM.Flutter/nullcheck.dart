@@ -4,7 +4,7 @@ class C {
 }
 
 List<int> getterDynamicNull() {
-  dynamic x = null;
+  dynamic x;
   return x;
 }
 
@@ -23,7 +23,7 @@ void main() {
     print('JSON_NULL_SEL_ERR: $e');
   }
 
-  dynamic fieldHolder = null;
+  dynamic fieldHolder;
   try {
     final C c = (fieldHolder as dynamic);
     final Set<int> s = <int>{...c.list};

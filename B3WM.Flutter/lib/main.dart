@@ -61,8 +61,8 @@ class B3WMApp extends StatelessWidget {
       title: 'B3WM Map Flow',
       debugShowCheckedModeBanner: false,
       theme: ThemeData.dark(useMaterial3: true).copyWith(
-        colorScheme: ColorScheme.dark(
-          surface: const Color(0xFF1e1e1e),
+        colorScheme: const ColorScheme.dark(
+          surface: Color(0xFF1e1e1e),
           primary: Colors.blueGrey,
           secondary: Colors.amber,
         ),

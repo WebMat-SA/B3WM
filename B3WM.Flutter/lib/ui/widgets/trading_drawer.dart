@@ -250,7 +250,7 @@ class _TradingDrawerState extends State<TradingDrawer> {
       decoration: BoxDecoration(
         color: const Color(0xFF1e1e1e),
         border: Border(
-            left: BorderSide(color: Colors.grey.shade800.withOpacity(0.3))),
+            left: BorderSide(color: Colors.grey.shade800.withValues(alpha: 0.3))),
       ),
       child: Material(
         type: MaterialType.transparency,
@@ -942,7 +942,7 @@ class _TradingDrawerState extends State<TradingDrawer> {
                                 padding: EdgeInsets.zero,
                               ),
                               title: Text(
-                                  deal.symbol + ' (${deal.volume.toInt()})',
+                                  '${deal.symbol} (${deal.volume.toInt()})',
                                   style: const TextStyle(
                                       fontSize: 13,
                                       fontWeight: FontWeight.bold)),
@@ -975,7 +975,7 @@ class _TradingDrawerState extends State<TradingDrawer> {
       padding: const EdgeInsets.fromLTRB(8, 4, 8, 4),
       decoration: BoxDecoration(
         border: Border(
-            bottom: BorderSide(color: Colors.grey.shade800.withOpacity(0.3))),
+            bottom: BorderSide(color: Colors.grey.shade800.withValues(alpha: 0.3))),
       ),
       child: child,
     );
